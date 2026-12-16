@@ -33,6 +33,7 @@ static BOOL PeakSSHIsEnglishUI(void)
 }
 
 extern char *PeakToolchainRunLine(const char *line, const char *cwd, int *status);
+extern char *PeakCommandDirsTextC(void);
 
 // 读写锁：SSH 与含 cd 的命令持有写锁（独占），普通 dash/sh 命令持有读锁，可并发执行。
 static pthread_rwlock_t gPeakIOSRuntimeLock = PTHREAD_RWLOCK_INITIALIZER;
@@ -397,6 +398,32 @@ static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
             return;
         }
     }
+    if (!compound && ([command isEqualToString:@"env"] || [command isEqualToString:@"printenv"])) {
+        if (rest.length == 0) {
+            extern char **environ;
+            for (char **entry = environ; entry && *entry; entry++) {
+                PeakChannelWriteString(channel, [NSString stringWithFormat:@"%s\r\n", *entry]);
+            }
+            return;
+        }
+        if ([command isEqualToString:@"env"] && ([rest isEqualToString:@"--dirs"] || [rest isEqualToString:@"--paths"])) {
+            char *rawDirs = PeakCommandDirsTextC();
+            NSString *out = rawDirs ? [NSString stringWithUTF8String:rawDirs] : @"";
+            if (rawDirs) free(rawDirs);
+            if (out.length) PeakChannelWriteString(channel, [out stringByReplacingOccurrencesOfString:@"\n" withString:@"\r\n"]);
+            if (![out hasSuffix:@"\n"]) PeakChannelWriteString(channel, @"\r\n");
+            return;
+        }
+        if ([command isEqualToString:@"printenv"]) {
+            NSArray<NSString *> *names = [rest componentsSeparatedByCharactersInSet:[NSCharacterSet whitespaceCharacterSet]];
+            for (NSString *name in names) {
+                if (!name.length) continue;
+                const char *value = getenv(name.UTF8String);
+                if (value) PeakChannelWriteString(channel, [NSString stringWithFormat:@"%s\r\n", value]);
+            }
+            return;
+        }
+    }
     if (!compound && ([command isEqualToString:@"help"] || [command isEqualToString:@"?"])) {
         NSString *help;
         if (PeakSSHIsEnglishUI()) {
@@ -405,7 +432,7 @@ static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
                 @"  shell     sh/dash · python3 · perl · vim · clang · wasmkit · ffmpeg · curl\r\n"
                 @"  tools     ssh · scp · sftp · gix/lg2 · gawk · zip/unzip · unrar · tar · make\r\n"
                 @"            node · lua · jq · sqlite3 · gzip · awk · sed · grep · find\r\n"
-                @"  builtins  cd · pwd · export · unset · clear · exit\r\n"
+                @"  builtins  cd · pwd · export · unset · env [--dirs] · printenv · clear · exit\r\n"
                 @"  server    ssh -p %ld mobile@<device-ip>  (password alpine, users mobile/root/peakllm)\r\n"
                 @"  sftp      sftp -P %ld mobile@<device-ip>\r\n"
                 @"  note      Use interactive full-screen programs (vim editing, top, etc.) in the App; SSH is a line shell + SFTP.\r\n",
@@ -417,7 +444,7 @@ static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
                 @"  shell     sh/dash · python3 · perl · vim · clang · wasmkit · ffmpeg · curl\r\n"
                 @"  tools     ssh · scp · sftp · gix/lg2 · gawk · zip/unzip · unrar · tar · make\r\n"
                 @"            node · lua · jq · sqlite3 · gzip · awk · sed · grep · find\r\n"
-                @"  builtins  cd · pwd · export · unset · clear · exit\r\n"
+                @"  builtins  cd · pwd · export · unset · env [--dirs] · printenv · clear · exit\r\n"
                 @"  server    ssh -p %ld mobile@<device-ip>  (密码 alpine，用户 mobile/root/peakllm)\r\n"
                 @"  sftp      sftp -P %ld mobile@<device-ip>\r\n"
                 @"  注意：交互式全屏程序（vim 编辑、top 等）请在 App 内使用；SSH 为行式 shell + SFTP。\r\n",

@@ -2112,3 +2112,5 @@
 "插话已在本轮结束后发送" = "Queued interjection sent after this round finished";
 "排队插话" = "Queue interjection";
 "输入插话，本轮输出完成后自动发送…" = "Type an interjection; it will be sent after this round finishes…";
+"App 本体" = "App Bundle";
+"命令快捷" = "Command links";

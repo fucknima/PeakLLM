@@ -211,6 +211,8 @@ struct WorkspaceBrowserView: View {
 
             ShortcutBar(shortcuts: [
                 .init(title: "工作区", path: app.workspace.appWorkspacePath, color: Theme.mint),
+                .init(title: "App 本体", path: app.workspace.appBundlePath, color: Theme.amber),
+                .init(title: "命令快捷", path: app.workspace.commandLinksPath, color: Theme.amber),
                 .init(title: "App 沙盒", path: NSHomeDirectory(), color: Theme.mint),
                 .init(title: "Documents", path: (NSHomeDirectory() as NSString).appendingPathComponent("Documents"), color: Theme.mint),
                 .init(title: "App Library", path: (NSHomeDirectory() as NSString).appendingPathComponent("Library"), color: Theme.mint),

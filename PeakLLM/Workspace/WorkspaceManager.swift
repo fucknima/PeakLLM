@@ -171,6 +171,11 @@ final class WorkspaceManager {
 
     var appWorkspacePath: String { appWorkspaceURL.path }
 
+    /// App 本体目录（只读）。用于文件管理器跳转浏览与模型查看内置命令/资源。
+    var appBundlePath: String { canonical(Bundle.main.bundlePath) }
+    /// 数据工作区内的 App 本体命令快捷链接目录。
+    var commandLinksPath: String { PeakCommandPaths.commandLinkPath }
+
     func isAppSandboxPath(_ path: String) -> Bool {
         let home = canonical(NSHomeDirectory())
         let candidate = canonical(path)
@@ -239,6 +244,8 @@ final class WorkspaceManager {
         values.isExcludedFromBackup = true
         var url = appWorkspaceURL
         try? url.setResourceValues(values)
+        // 数据工作区中建立当前 App 本体 bin / Library/bin 等命令目录的快捷链接。
+        PeakCommandPaths.ensureWorkspaceLinks()
     }
 
     func prepareRoots() {
@@ -254,11 +261,16 @@ final class WorkspaceManager {
                                         path: NSHomeDirectory(),
                                         engine: .app,
                                         readOnly: sandboxReadOnly)
+            let bundle = WorkspaceRoot(id: "app-bundle",
+                                       name: "App 本体",
+                                       path: appBundlePath,
+                                       engine: .app,
+                                       readOnly: true)
             var result: [WorkspaceRoot] = []
             if let custom = makeCustomRoot(), isAppSandboxPath(custom.path) {
                 result.append(custom)
             }
-            result.append(contentsOf: [app, sandbox])
+            result.append(contentsOf: [app, bundle, sandbox])
             roots = result
             if let custom = roots.first(where: { $0.id == "custom" }) {
                 selectedRootID = custom.id
@@ -276,6 +288,11 @@ final class WorkspaceManager {
                                     path: appWorkspacePath,
                                     engine: .app,
                                     readOnly: sandboxReadOnly))
+        result.append(WorkspaceRoot(id: "app-bundle",
+                                    name: "App 本体",
+                                    path: appBundlePath,
+                                    engine: .app,
+                                    readOnly: true))
         result.append(WorkspaceRoot(id: "app-sandbox",
                                     name: "App 沙盒",
                                     path: NSHomeDirectory(),
@@ -358,6 +375,11 @@ final class WorkspaceManager {
                                     path: appWorkspacePath,
                                     engine: .app,
                                     readOnly: false))
+        result.append(WorkspaceRoot(id: "app-bundle",
+                                    name: "App 本体",
+                                    path: appBundlePath,
+                                    engine: .app,
+                                    readOnly: true))
         result.append(WorkspaceRoot(id: "app-sandbox",
                                     name: "App 沙盒",
                                     path: NSHomeDirectory(),
@@ -741,7 +763,14 @@ final class WorkspaceManager {
         return names.compactMap { name in
             let full = (actual as NSString).appendingPathComponent(name)
             let attrs = try? FileManager.default.attributesOfItem(atPath: full)
-            let isDir = (attrs?[.type] as? FileAttributeType) == .typeDirectory
+            let type = attrs?[.type] as? FileAttributeType
+            var isDir = type == .typeDirectory
+            if type == .typeSymbolicLink {
+                var targetIsDir: ObjCBool = false
+                if FileManager.default.fileExists(atPath: full, isDirectory: &targetIsDir) {
+                    isDir = targetIsDir.boolValue
+                }
+            }
             return WorkspaceEntry(name: name,
                                   path: full,
                                   isDirectory: isDir,
@@ -779,9 +808,21 @@ final class WorkspaceManager {
         return data
     }
 
+    /// 禁止通过快捷链接或 App 本体根目录写入只读的 App 包。
+    private func ensureWritableRoot(_ root: WorkspaceRoot, actual: String, engine: WorkspaceEngine) throws {
+        if root.readOnly { throw WorkspaceError.readOnly }
+        let resolved = URL(fileURLWithPath: actual).resolvingSymlinksInPath().path
+        let bundle = appBundlePath
+        if resolved == bundle || resolved.hasPrefix(bundle + "/") {
+            throw WorkspaceError.readOnly
+        }
+        _ = engine
+    }
+
     func write(_ path: String, data: Data) throws {
         guard tier.canWrite else { throw WorkspaceError.readOnly }
         let (root, engine, actual) = try ensureAccess(path)
+        try ensureWritableRoot(root, actual: actual, engine: engine)
         if engine == .hotd0g {
             if hotd0gConnected && !hotd0gWriteable.contains(root.id) {
                 // The extension may still allow writes; try once.
@@ -803,6 +844,7 @@ final class WorkspaceManager {
     func mkdir(_ path: String) throws {
         guard tier.canWrite else { throw WorkspaceError.readOnly }
         let (root, engine, actual) = try ensureAccess(path)
+        try ensureWritableRoot(root, actual: actual, engine: engine)
         if engine == .hotd0g {
             let result = hd_mkdir(actual) as? [String: Any] ?? [:]
             guard (result["ok"] as? Bool) == true else {
@@ -818,6 +860,12 @@ final class WorkspaceManager {
     func remove(_ path: String) throws {
         guard tier.canWrite else { throw WorkspaceError.readOnly }
         let (root, engine, actual) = try ensureAccess(path)
+        // 允许删除工作区内指向 App 本体的快捷链接本身，但不能删除链接目标。
+        if let dest = try? FileManager.default.destinationOfSymbolicLink(atPath: actual) {
+            _ = dest
+        } else {
+            try ensureWritableRoot(root, actual: actual, engine: engine)
+        }
         if engine == .hotd0g {
             let result = hd_remove(actual) as? [String: Any] ?? [:]
             guard (result["ok"] as? Bool) == true else {

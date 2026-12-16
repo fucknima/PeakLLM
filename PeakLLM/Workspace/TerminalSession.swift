@@ -3,6 +3,9 @@ import Observation
 import CryptoKit
 import UIKit
 
+@_silgen_name("_NSGetEnviron")
+private func peakNSGetEnviron() -> UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?>
+
 @MainActor
 @Observable
 final class TerminalSession {
@@ -347,6 +350,8 @@ final class TerminalSession {
             """
         case "which":
             return whichCommand(args)
+        case "env", "printenv":
+            return await envCommand(command, args: args)
         case "ps":
             let filter = args.first { arg in
                 !arg.hasPrefix("-") && arg.lowercased() != "aux"
@@ -485,6 +490,106 @@ final class TerminalSession {
 
     private func whichCommand(_ args: [String]) -> String {
         return DeveloperTools.whichLookup(args)
+    }
+
+    private func currentEnvironment() -> [String: String] {
+        var result: [String: String] = [:]
+        if let envp = peakNSGetEnviron().pointee {
+            var pointer = envp
+            while let entry = pointer.pointee {
+                let line = String(cString: entry)
+                if let eq = line.firstIndex(of: "=") {
+                    result[String(line[..<eq])] = String(line[line.index(after: eq)...])
+                }
+                pointer = pointer.advanced(by: 1)
+            }
+        }
+        if result.isEmpty { result = ProcessInfo.processInfo.environment }
+        for (key, value) in PeakCommandPaths.environmentMetadata() {
+            result[key] = value
+        }
+        // 展示时确保 PATH 包含全部 PeakLLM 命令目录（即使尚未加载 a-Shell 运行时）。
+        var parts = (result["PATH"] ?? "").split(separator: ":").map(String.init)
+        for dir in PeakCommandPaths.pathDirectories().reversed() where !parts.contains(dir) {
+            parts.insert(dir, at: 0)
+        }
+        if !parts.isEmpty { result["PATH"] = parts.joined(separator: ":") }
+        return result
+    }
+
+    private func isValidEnvironmentName(_ name: String) -> Bool {
+        guard let first = name.first, first == "_" || first.isLetter else { return false }
+        return name.allSatisfy { $0 == "_" || $0.isLetter || $0.isNumber }
+    }
+
+    private func envCommand(_ command: String, args: [String]) async -> String {
+        if command == "printenv" {
+            let env = currentEnvironment()
+            if args.isEmpty {
+                return env.keys.sorted().map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n")
+            }
+            return args.compactMap { env[$0] }.joined(separator: "\n")
+        }
+        var ignore = false
+        var unset: [String] = []
+        var overrides: [String: String] = [:]
+        var showDirs = false
+        var index = 0
+        while index < args.count {
+            let arg = args[index]
+            if arg == "--dirs" || arg == "--paths" {
+                showDirs = true
+                index += 1
+                continue
+            }
+            if arg == "-i" || arg == "--ignore-environment" || arg == "-" {
+                ignore = true
+                index += 1
+                continue
+            }
+            if (arg == "-u" || arg == "--unset") && index + 1 < args.count {
+                unset.append(args[index + 1])
+                index += 2
+                continue
+            }
+            if let eq = arg.firstIndex(of: "="), eq > arg.startIndex {
+                let key = String(arg[..<eq])
+                if isValidEnvironmentName(key) {
+                    overrides[key] = String(arg[arg.index(after: eq)...])
+                    index += 1
+                    continue
+                }
+            }
+            break
+        }
+        if showDirs && index >= args.count {
+            return PeakCommandPaths.describeDirectories()
+        }
+        var env = ignore ? [:] : currentEnvironment()
+        for key in unset { env.removeValue(forKey: key) }
+        for (key, value) in overrides { env[key] = value }
+        let remaining = Array(args[index...])
+        if remaining.isEmpty {
+            return env.keys.sorted().map { "\($0)=\(env[$0] ?? "")" }.joined(separator: "\n")
+        }
+        #if PEAKLLM_DEVELOPER
+        if AShellBridge.shared.isAvailable {
+            if ignore {
+                let line = "env -i " + remaining.map(Self.shellQuote).joined(separator: " ")
+                return await AShellBridge.shared.run(line, cwd: cwd, timeout: 30)
+            }
+            var script: [String] = []
+            for key in unset { script.append("unset \(key)") }
+            for key in overrides.keys.sorted() {
+                script.append("export \(key)=\(Self.shellQuote(overrides[key] ?? ""))")
+            }
+            script.append("exec " + remaining.map(Self.shellQuote).joined(separator: " "))
+            let line = "dash -c " + Self.shellQuote(script.joined(separator: "; "))
+            return await AShellBridge.shared.run(line, cwd: cwd, timeout: 30)
+        }
+        #endif
+        return L10n.pick(zh: "env: 仅 Developer 版支持运行子命令；直接运行 env 查看环境变量与命令目录（env --dirs）",
+                         en: "env: running a subcommand is only supported in the Developer edition; run bare `env` to print environment and `env --dirs` for command directories")
     }
 
     private func listCommand(_ args: [String]) throws -> String {
@@ -647,6 +752,7 @@ final class TerminalSession {
             pkg list|install|remove   apt update|install   dpkg -l| -s
             sqlite3 <db> <sql>  nmap <host>  speedtest-cli  nc <host> <port>
             git <cmd>  mount  neofetch  termenv  ashell
+            env [--dirs]  printenv [name...]  which [cmd...]
             sbxhelp | sbx_status | sbx_ls | sbx_cat | sbx_write | sbx_rm
             sbx_containers | sbx_sysgroups | sbx_grant <path> | sbx_probe | sbx_remount
             """
@@ -661,6 +767,7 @@ final class TerminalSession {
                 chmod [-R] chown [-R] chgrp [-R] chflags [-R] mkdir [-p] rmdir [-p]
                 touch [-c] rm [-rf] cp [-R] mv [-f] ln [-sf] readlink truncate umask xattr mktemp install
                 which [cmd...]  ps  top  sh -c "cmd1; cmd2"  ls [-la] <path...>
+                env [--dirs] 查看全部命令目录（PATH / App 本体 / AppBundle 快捷链接）；which 查询命令路径
                 xxd / hexdump / base64 / sha256 / df (files.framework) / date / uname / whoami / neofetch
                 search/websearch <q> / fetch/curl <url> / skill <name>
                 a-Shell 2.4.0: sh/dash (bash/zsh compat entry) python3 pip3 perl vim clang wasm-ld
@@ -687,6 +794,7 @@ final class TerminalSession {
         pkg list|install|remove   apt update|install   dpkg -l| -s
         sqlite3 <db> <sql>  nmap <host>  speedtest-cli  nc <host> <port>
         git <cmd>  mount  neofetch  termenv  ashell
+        env [--dirs]  printenv [name...]  which [cmd...]
         sbxhelp | sbx_status | sbx_ls | sbx_cat | sbx_write | sbx_rm
         sbx_containers | sbx_sysgroups | sbx_grant <path> | sbx_probe | sbx_remount
         """
@@ -701,6 +809,7 @@ final class TerminalSession {
             chmod [-R] chown [-R] chgrp [-R] chflags [-R] mkdir [-p] rmdir [-p]
             touch [-c] rm [-rf] cp [-R] mv [-f] ln [-sf] readlink truncate umask xattr mktemp install
             which [cmd...]  ps  top  sh -c "命令1; 命令2"  ls [-la] <多个路径...>
+            env [--dirs] 查看全部命令目录（PATH / App 本体 / AppBundle 快捷链接）；which 查询命令路径
             xxd / hexdump / base64 / sha256 / df (files.framework) / date / uname / whoami / neofetch
             search/websearch <q> / fetch/curl <url> / skill <name>
             a-Shell 2.4.0: sh/dash (bash/zsh 兼容入口) python3 pip3 perl vim clang wasm-ld

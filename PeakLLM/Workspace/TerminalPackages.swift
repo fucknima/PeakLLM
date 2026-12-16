@@ -8,6 +8,232 @@ import Network
 /// - `pkg` / `apt` / `dpkg` / `termenv`：独立前缀 `Documents/.terminal`
 /// - a-Shell 运行时存在的命令（python3、perl、vim、clang、ffmpeg、curl、ssh…）走 AShellBridge
 /// - 运行时之外的常用工具（sqlite3、git、nmap、speedtest-cli、mount、neofetch、nc…）用原生实现补齐
+/// PeakLLM 命令目录与数据目录快捷链接的统一来源。
+/// 供 AShellBridge（PATH / 环境变量）、which、env --dirs 与 Agent 系统提示共用。
+enum PeakCommandPaths {
+    struct Entry {
+        enum Scope { case data, bundle }
+        let path: String
+        let scope: Scope
+        let zh: String
+        let en: String
+        let inPath: Bool
+    }
+
+    static var bundlePath: String {
+        URL(fileURLWithPath: Bundle.main.bundlePath).standardizedFileURL.path
+    }
+
+    static var documentsPath: String {
+        NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first
+            ?? NSHomeDirectory() + "/Documents"
+    }
+
+    static var libraryPath: String {
+        NSSearchPathForDirectoriesInDomains(.libraryDirectory, .userDomainMask, true).first
+            ?? NSHomeDirectory() + "/Library"
+    }
+
+    static var workspacePath: String { documentsPath + "/Workspace" }
+    /// 数据工作区内的 App 本体命令快捷链接根目录。
+    static var commandLinkPath: String { workspacePath + "/AppBundle" }
+
+    static let bundleRelativeDirectories: [(relative: String, zh: String, en: String)] = [
+        ("bin", "a-Shell 内置命令与 WASM 工具", "a-Shell bundled commands & WASM tools"),
+        ("Library/bin", "内置 Python 脚本命令", "Bundled Python console scripts"),
+        ("PkgSeed/Documents/bin", "预装 a-Shell pkg 命令（种子源）", "Bundled a-Shell pkg commands (seed source)"),
+        ("npm/bin", "npm / npx 命令", "npm / npx commands"),
+        ("node_modules/.bin", "Node 模块命令", "Node module commands")
+    ]
+
+    /// 全部命令目录（PATH 查找顺序优先，随后是仅作为种子的目录）。
+    static func entries() -> [Entry] {
+        let docs = documentsPath
+        let lib = libraryPath
+        let bundle = bundlePath
+        return [
+            Entry(path: docs + "/bin", scope: .data,
+                  zh: "a-Shell 原生 pkg / 用户命令", en: "a-Shell native pkg / user commands", inPath: true),
+            Entry(path: lib + "/bin", scope: .data,
+                  zh: "pip / Python 控制台脚本", en: "pip / Python console scripts", inPath: true),
+            Entry(path: docs + "/.terminal/bin", scope: .data,
+                  zh: "PeakLLM 终端命令包装", en: "PeakLLM terminal command wrappers", inPath: true),
+            Entry(path: docs + "/perl5/bin", scope: .data,
+                  zh: "Perl 本地脚本", en: "Perl local scripts", inPath: true),
+            Entry(path: bundle + "/bin", scope: .bundle,
+                  zh: "a-Shell 内置命令与 WASM 工具", en: "a-Shell bundled commands & WASM tools", inPath: true),
+            Entry(path: bundle + "/Library/bin", scope: .bundle,
+                  zh: "内置 Python 脚本命令", en: "Bundled Python console scripts", inPath: true),
+            Entry(path: bundle + "/npm/bin", scope: .bundle,
+                  zh: "npm / npx 命令", en: "npm / npx commands", inPath: true),
+            Entry(path: bundle + "/node_modules/.bin", scope: .bundle,
+                  zh: "Node 模块命令", en: "Node module commands", inPath: true),
+            Entry(path: bundle + "/PkgSeed/Documents/bin", scope: .bundle,
+                  zh: "预装 a-Shell pkg 命令（种子源）", en: "Bundled a-Shell pkg commands (seed source)", inPath: false)
+        ]
+    }
+
+    static func directoryCount(_ path: String) -> Int {
+        (try? FileManager.default.contentsOfDirectory(atPath: path))?.count ?? 0
+    }
+
+    static func existingEntries(includeSeed: Bool = true) -> [Entry] {
+        let fm = FileManager.default
+        return entries().filter { (includeSeed || $0.inPath) && fm.fileExists(atPath: $0.path) }
+    }
+
+    /// PATH 中应包含的命令目录（按优先级）。
+    static func pathDirectories() -> [String] {
+        let fm = FileManager.default
+        return entries().filter { $0.inPath && fm.fileExists(atPath: $0.path) }.map(\.path)
+    }
+
+    static func searchDirectories() -> [String] {
+        var dirs = entries().map(\.path)
+        dirs.append(bundlePath)
+        let envPath = getenv("PATH").map { String(cString: $0) } ?? ""
+        dirs += envPath.split(separator: ":").map(String.init)
+        var seen = Set<String>()
+        return dirs.filter { !$0.isEmpty && seen.insert($0).inserted }
+    }
+
+    static func environmentMetadata() -> [String: String] {
+        let fm = FileManager.default
+        let all = entries().filter { fm.fileExists(atPath: $0.path) }.map(\.path)
+        let bundleDirs = entries().filter { $0.scope == .bundle && fm.fileExists(atPath: $0.path) }.map(\.path)
+        let dataDirs = entries().filter { $0.scope == .data && fm.fileExists(atPath: $0.path) }.map(\.path)
+        return [
+            "PEAKLLM_BUNDLE": bundlePath,
+            "PEAKLLM_BIN_DIRS": all.joined(separator: ":"),
+            "PEAKLLM_BUNDLE_BIN_DIRS": bundleDirs.joined(separator: ":"),
+            "PEAKLLM_DATA_BIN_DIRS": dataDirs.joined(separator: ":"),
+            "PEAKLLM_COMMAND_LINK": commandLinkPath,
+            "PEAKLLM_COMMAND_GUIDE": commandLinkPath + "/README.txt"
+        ]
+    }
+
+    /// 在数据工作区建立指向当前 App 本体各命令目录的快捷链接。
+    /// 每次 App 更新后 bundle 路径会变化，因此启动时按当前 bundle 路径刷新。
+    @discardableResult
+    static func ensureWorkspaceLinks() -> String {
+        let fm = FileManager.default
+        let root = commandLinkPath
+        let bundle = bundlePath
+        try? fm.createDirectory(atPath: root, withIntermediateDirectories: true)
+        var linked: [String] = []
+        for item in bundleRelativeDirectories {
+            let src = bundle + "/" + item.relative
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: src, isDirectory: &isDir), isDir.boolValue else { continue }
+            let link = root + "/" + item.relative
+            let parent = (link as NSString).deletingLastPathComponent
+            // 确保中间目录是真实目录；中间层若被旧链接占用则替换。
+            if let parentDest = try? fm.destinationOfSymbolicLink(atPath: parent) {
+                if parentDest.contains("/PeakLLM") || parentDest.contains(".app/") {
+                    try? fm.removeItem(atPath: parent)
+                }
+            }
+            try? fm.createDirectory(atPath: parent, withIntermediateDirectories: true)
+            if let existing = try? fm.destinationOfSymbolicLink(atPath: link) {
+                if existing != src {
+                    try? fm.removeItem(atPath: link)
+                    if (try? fm.createSymbolicLink(atPath: link, withDestinationPath: src)) != nil {
+                        linked.append(link)
+                    }
+                } else {
+                    linked.append(link)
+                }
+            } else if fm.fileExists(atPath: link) {
+                // 保留用户放置的真实文件/目录，不覆盖。
+            } else if (try? fm.createSymbolicLink(atPath: link, withDestinationPath: src)) != nil {
+                linked.append(link)
+            }
+        }
+        let readme = root + "/README.txt"
+        let text = guideText()
+        let previous = (try? String(contentsOfFile: readme, encoding: .utf8)) ?? ""
+        if previous != text {
+            try? text.write(toFile: readme, atomically: true, encoding: .utf8)
+        }
+        return linked.joined(separator: ", ")
+    }
+
+    static func describeDirectories() -> String {
+        let fm = FileManager.default
+        var lines: [String] = []
+        if L10n.isEnglish {
+            lines.append("PeakLLM command directories (PATH lookup order):")
+        } else {
+            lines.append("PeakLLM 命令目录（PATH 查找顺序）：")
+        }
+        for entry in entries() {
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: entry.path, isDirectory: &isDir) && isDir.boolValue
+            let count = exists ? directoryCount(entry.path) : 0
+            let tag = entry.scope == .bundle ? "[bundle]" : "[data]  "
+            let pathTag = entry.inPath ? "PATH" : "seed"
+            let desc = L10n.isEnglish ? entry.en : entry.zh
+            let status = exists ? "\(count) entries" : "missing"
+            lines.append("  \(tag) \(entry.path) · \(pathTag) · \(status) — \(desc)")
+        }
+        lines.append(L10n.isEnglish
+                     ? "Shortcut links in data workspace (mirror the current app bundle):"
+                     : "数据工作区快捷链接（指向当前 App 本体）：")
+        for item in bundleRelativeDirectories {
+            let src = bundlePath + "/" + item.relative
+            guard fm.fileExists(atPath: src) else { continue }
+            lines.append("  \(commandLinkPath)/\(item.relative) -> \(src)")
+        }
+        lines.append("Tips: `env` prints environment; `env --dirs` prints this map; `which <cmd>` resolves a command; `ls AppBundle/bin` lists bundled commands.")
+        return lines.joined(separator: "\n")
+    }
+
+    static func guideText() -> String {
+        let fm = FileManager.default
+        var lines: [String] = []
+        lines.append("PeakLLM 命令快捷链接 / App Bundle command shortcuts")
+        lines.append("自动生成；每次启动刷新为当前 App 本体路径。 / Auto-generated; refreshed on every launch.")
+        lines.append("Bundle: \(bundlePath)")
+        lines.append("")
+        lines.append("快捷链接（位于数据工作区，镜像 App 本体目录结构）：")
+        for item in bundleRelativeDirectories {
+            let src = bundlePath + "/" + item.relative
+            guard fm.fileExists(atPath: src) else { continue }
+            lines.append("  \(commandLinkPath)/\(item.relative) -> \(src)")
+            lines.append("      \(item.zh) / \(item.en)")
+        }
+        lines.append("")
+        lines.append("数据目录中的命令目录：")
+        for entry in entries() where entry.scope == .data {
+            let count = fm.fileExists(atPath: entry.path) ? directoryCount(entry.path) : 0
+            lines.append("  \(entry.path)  (\(count) entries) — \(entry.zh) / \(entry.en)")
+        }
+        lines.append("")
+        lines.append("使用 / Usage:")
+        lines.append("  env              查看环境变量（含 PATH / PEAKLLM_BIN_DIRS）")
+        lines.append("  env --dirs       列出全部命令目录与快捷链接")
+        lines.append("  which <cmd>      查询命令是否存在及路径")
+        lines.append("  ls AppBundle/bin 查看 App 本体内置命令列表")
+        return lines.joined(separator: "\n") + "\n"
+    }
+
+    /// 给 Agent 系统提示用的精简命令目录说明。
+    static func systemPromptSummary() -> String {
+        let fm = FileManager.default
+        var lines: [String] = []
+        for entry in entries() {
+            var isDir: ObjCBool = false
+            let exists = fm.fileExists(atPath: entry.path, isDirectory: &isDir) && isDir.boolValue
+            guard exists else { continue }
+            let count = directoryCount(entry.path)
+            let tag = entry.scope == .bundle ? "App本体" : "数据目录"
+            lines.append("- [\(tag)] \(entry.path)（\(count) 项）— \(entry.zh)")
+        }
+        lines.append("- 快捷链接目录：\(commandLinkPath)（bin、Library/bin、PkgSeed/Documents/bin、npm/bin、node_modules/.bin 指向当前 App 本体）")
+        return lines.joined(separator: "\n")
+    }
+}
+
 @MainActor
 enum DeveloperTools {
     struct Package {

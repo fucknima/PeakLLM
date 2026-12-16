@@ -80,6 +80,7 @@ PeakLLM/
 - Tool set includes file read/write/edit/apply_patch/glob/grep, terminal/shell, web search/fetch, diff/hash/json/plist/pdf utilities, image/vision tools, clipboard, notifications, TTS, contacts/calendar/reminders, location, camera/photos/media, BT, motion, Face ID auth, process/system metrics, and a `viewer` tool.
 - Developer terminal: 32-lane a-Shell `dash` pool, bash/zsh compatibility layer, native file commands, network tools, ADB/ipsw/plist/radare2 subsets, `peakdebug`/`xcrun devicectl` compatibility, package manager, and an on-device build chain.
 - **English help everywhere**: all built-in terminal commands provide complete English `--help`/`help`/usage output in English UI mode (and Chinese in Chinese UI mode).
+- **Command discovery**: native `env` / `printenv` commands work in the terminal and SSH (`env` prints environment variables including `PEAKLLM_BIN_DIRS` / `PEAKLLM_BUNDLE_BIN_DIRS` / `PEAKLLM_DATA_BIN_DIRS`; `env --dirs` lists every command directory and entry count). The file manager has read-only **App Bundle** and **Command links** shortcuts. On launch the app creates `Workspace/AppBundle/{bin,Library/bin,PkgSeed/Documents/bin,npm/bin,node_modules/.bin}` symlinks to the current app bundle (auto-refreshed after updates), plus an `AppBundle/README.txt` guide, so the agent can inspect available commands directly.
 
 ### Pip, Remote Debugging & System Capabilities
 - Picture-in-Picture background keep-alive with live rendered status frames, including pairing-code display.
@@ -312,6 +313,7 @@ export BUNDLE_ID="com.yourcompany.peakllm"
 - Developer SSH/SFTP 服务默认端口 `2222`（占用自动顺延），用户 `mobile` / `root` / `peakllm`，默认密码 `alpine`；SFTP 根目录为 App `Documents`。请在可信局域网使用并自行评估默认密码风险。
 - 内置终端与 SSH 共享 a-Shell 运行时读写锁；普通命令并发、`cd`/SSH 独占，输出采用 `poll` 非阻塞读取并支持超时终止。
 - 终端命令 `help`、`--help`、usage 与错误提示在英文界面下提供完整英文版本（中文界面下显示中文）；覆盖 `help`、`bash/zsh`、`pkg`、`sshd`、`swift/swiftc`、`xcodebuild/xcrun/xcode-select`、`codesign/ldid/zsign`、`peakdebug`、`adb`、`ipsw`、`plistutil`、`r2/rabin2`、文件与逆向命令等。
+- 新增原生 `env` / `printenv` 命令（终端与 SSH 均可用）：`env` 输出环境变量与 `PEAKLLM_BIN_DIRS` 等命令目录变量，`env --dirs` 列出全部命令目录与条目数；文件管理器新增只读「App 本体」与「命令快捷」跳转；启动时在数据工作区自动建立 `Workspace/AppBundle/{bin,Library/bin,PkgSeed/Documents/bin,npm/bin,node_modules/.bin}` 指向当前 App 本体的快捷链接（App 更新后自动刷新）并生成 `README.txt` 说明，Agent 系统提示同步注入命令目录摘要。
 - 端侧 Swift 6.4.2 工具链、签名工具（`codesign`/`ldid`/`zsign`）、`xcodebuild` 端侧构建链与 `peakdebug` 调试命令的完整说明见源码各模块注释与 `--help` 输出。
 
 ## 使用说明与启动参数

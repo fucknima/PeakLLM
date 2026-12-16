@@ -195,7 +195,8 @@ final class AShellBridge {
         // 原生 a-Shell pkg 安装目录与预装软件包种子（~/Documents/bin、.pkg、~/Library/texlive 等）。
         materializeBundledPackages(bundle: bundle, docs: docs, library: library)
         let docsTmp = NSHomeDirectory() + "/tmp"
-        for dir in [docsTmp, docs + "/tmp", docs + "/bin", docs + "/.pkg", library + "/man", library + "/bin"] {
+        for dir in [docsTmp, docs + "/tmp", docs + "/bin", docs + "/.pkg", library + "/man", library + "/bin",
+                    docs + "/.terminal/bin"] {
             try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
         }
         if #available(iOS 18.0, *) {
@@ -217,10 +218,23 @@ final class AShellBridge {
         let prefixBin = docs + "/.terminal/bin"
         // 保持原生 a-Shell 查找顺序：~/Documents/bin、~/Library/bin 优先于 App bundle 内置命令，
         // 这样 pkg 安装的新命令与版本可以覆盖内置占位命令（如 jupyter）。
+        // PATH 统一使用 PeakCommandPaths，同时覆盖 ~/Documents/perl5/bin、npm/node_modules 等目录。
         let existing = String(cString: getenv("PATH"))
-        let nativeFirst = containerPath("bin") + ":" + library + "/bin" + ":" + prefixBin + ":" + existing
-        let extra = path("bin") + ":" + path("Library/bin") + ":" + containerPath("perl5/bin") + ":" + library + "/bin"
-        set("PATH", nativeFirst + ":" + extra)
+        var ordered = PeakCommandPaths.pathDirectories()
+        // 保持原生优先级：~/Documents/bin、~/Library/bin、~/.terminal/bin 位于内置命令与系统 PATH 之前。
+        let priority = [containerPath("bin"), library + "/bin", prefixBin]
+        for (offset, dir) in priority.enumerated() where !ordered.contains(dir) {
+            ordered.insert(dir, at: min(offset, ordered.count))
+        }
+        for part in existing.split(separator: ":") {
+            let value = String(part)
+            if !value.isEmpty && !ordered.contains(value) { ordered.append(value) }
+        }
+        set("PATH", ordered.joined(separator: ":"))
+        // 暴露全部命令目录与 AppBundle 快捷链接，供 env / which / 模型工具读取。
+        for (key, value) in PeakCommandPaths.environmentMetadata() {
+            set(key, value)
+        }
     }
 
     private func ensureSeedSymlink(target: String, link: String) -> Bool {

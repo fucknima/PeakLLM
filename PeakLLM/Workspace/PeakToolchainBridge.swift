@@ -3,6 +3,12 @@ import Foundation
 /// C -> Swift 端侧工具链桥：
 /// - SSH / a-Shell dash 脚本内调用 xcodebuild、xcrun、codesign、ldid、zsign、bash、zsh、swiftc 等
 /// - TerminalSession 原生路径直接调用同一套实现
+@_cdecl("PeakCommandDirsTextC")
+public func PeakCommandDirsTextC() -> UnsafeMutablePointer<CChar>? {
+    let text = PeakCommandPaths.describeDirectories()
+    return strdup(text)
+}
+
 @_cdecl("PeakToolchainRunArgv")
 public func PeakToolchainRunArgv(_ argc: Int32,
                                  _ argv: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,

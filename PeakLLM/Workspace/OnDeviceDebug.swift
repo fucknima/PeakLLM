@@ -162,12 +162,7 @@ extension DeveloperTools {
         let fm = FileManager.default
         let bundle = Bundle.main.bundlePath
         let docs = NSSearchPathForDirectoriesInDomains(.documentDirectory, .userDomainMask, true).first ?? NSHomeDirectory()
-        let lib = NSSearchPathForDirectoriesInDomains(.libraryDirectory, .userDomainMask, true).first ?? NSHomeDirectory() + "/Library"
-        var dirs = [docs + "/bin", lib + "/bin", docs + "/.terminal/bin", bundle + "/bin", bundle + "/Library/bin", bundle]
-        let envPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
-        dirs += envPath.split(separator: ":").map(String.init)
-        var seen = Set<String>()
-        dirs = dirs.filter { seen.insert($0).inserted }
+        let dirs = PeakCommandPaths.searchDirectories()
         let ash = ashCommandNames()
         var lines: [String] = []
         for name in names {
