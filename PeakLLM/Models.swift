@@ -764,7 +764,7 @@ struct AppSettings: Codable, Equatable {
     var topK: Int = 20
     var minP: Double = 0.0
     var repeatPenalty: Double = 1.05
-    var maxTokens: Int = 1024
+    var maxTokens: Int = 4096
     var gpuLayers: Int = -1
     var threads: Int = 4
     var useSystemModel: Bool = false

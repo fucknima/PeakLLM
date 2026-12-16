@@ -70,7 +70,8 @@ PeakLLM/
 
 ### Local & Cloud Models
 - Local: 60+ verified ModelScope GGUF models across 13 model families — Qwen, GLM, Gemma, Llama, DeepSeek, Mistral, Phi, MiniCPM, SmolLM, LFM, OLMo, Falcon, TinyLlama — filterable by capability and grouped by model family; dynamic RAM-aware recommendations; 9B capped to 8K context for safe memory headroom. Native GGUF chat templates are applied per model family (with family-specific fallbacks).
-- Sampling: temperature, Top-P/K, Min-P, repeat penalty, and local **max output tokens up to 1,000,000** (effective generation is still bounded by the model context window). Cloud requests do not impose a fixed output cap and follow each provider's protocol.
+- Sampling: temperature, Top-P/K, Min-P, repeat penalty, and local **max output tokens up to 10,000,000** (effective generation is still bounded by the model context window). Agent tool calls and chat both honor the configured output limit (default 4096, migrated from the old 1024 default). Cloud requests do not impose a fixed output cap and follow each provider's protocol.
+- **Non-interrupting interjections**: while a local/cloud response or agent round is running, sending another message queues it instead of stopping the current output; queued interjections are sent automatically once the current round finishes (a pending chip shows the queue and allows cancellation).
 - Cloud: streaming + non-streaming, provider-specific reasoning levels, vision inputs, cost estimation from the bundled models.dev catalog, retries with exponential backoff + jitter.
 - Inputs: PhotosPicker images (resized JPEG → mtmd), PDF text extraction, text/code/JSON/Markdown files.
 
@@ -226,7 +227,8 @@ This public snapshot has been sanitized:
 
 - **本地推理**：60+ 个已验证可部署的 ModelScope GGUF 模型，按模型家族分类（Qwen、GLM、Gemma、Llama、DeepSeek、Mistral、Phi、MiniCPM、SmolLM、LFM、OLMo、Falcon、TinyLlama 等 13 个家族），支持按能力筛选与家族分组；流式输出、思考块折叠、视觉 `mmproj` 输入、文件问答；GGUF 断点续传、暂停/继续/取消与大小校验；按模型家族自动应用 GGUF 内置 chat template（带家族回退模板）。
 - **云端模型**：支持 DeepSeek、OpenAI、Claude、Gemini、Qwen/DashScope、OpenRouter、Groq、Mistral、xAI、Together、Fireworks、Cerebras、DeepInfra、Moonshot/Kimi、Z.AI 以及自定义 OpenAI 兼容/Anthropic/Gemini 端点；API Key 仅保存在系统 Keychain 中。云端请求不设固定输出上限。
-- **本地采样设置**：温度、Top-P/K、Min-P、重复惩罚；本地最大输出滑块上限为 **1,000,000 tokens**（实际生成长度仍受模型上下文窗口约束）。
+- **本地采样设置**：温度、Top-P/K、Min-P、重复惩罚；本地最大输出滑块上限为 **10,000,000 tokens**（实际生成长度仍受模型上下文窗口约束）；Agent 工具调用与普通对话共用该输出上限（默认 4096，旧版 1024 默认值自动迁移）。
+- **不打断输出的排队插话**：本地/云端回复或 Agent 运行期间再次发送消息不会停止当前输出，而是进入待发送队列，当前轮结束后自动作为新用户消息发送；输入框上方显示排队插话卡片并支持取消。
 - **Agent 工作区**：权限感知的文件工具、终端、联网搜索/抓取、子智能体、Skills、长期上下文注入、持久化 TODO、工具调用步骤展示；工具循环不设硬轮数上限，可随时停止。
 - **四档权限**：App 只读、App 读写、沙盒逃逸只读、沙盒逃逸完整（基于公开的 Hotd0g / worse_query iOS 沙盒研究，仅限自有设备使用）。
 - **内置查看器**：文本、Quick Look、媒体播放器、十六进制编辑器、属性表编辑器（XML/Binary）、图片浏览器、SQLite3 编辑器、WebKit 查看器、ZIP 浏览器。

@@ -11,6 +11,14 @@ enum EnginePhase: Equatable {
     case failed(String)
 }
 
+struct PendingInterjection {
+    let text: String
+    let imageJPEG: Data?
+    let imageName: String?
+    let fileText: String?
+    let fileName: String?
+}
+
 @MainActor
 @Observable
 final class AppState {
@@ -60,6 +68,11 @@ final class AppState {
     var viewerRequest: ViewerRequest?
     private var currentConversationCreatedAt = Date()
     private let currentConversationKey = "peakllm.currentConversation.v1"
+
+    /// 排队等待当前轮输出结束后自动发送的插话。
+    private(set) var pendingInterjections: [PendingInterjection] = []
+    var pendingInterjectionText: String? { pendingInterjections.first?.text }
+    var pendingInterjectionCount: Int { pendingInterjections.count }
 
     private let engine = LlamaEngine()
     private let systemEngine = SystemModelEngine()
@@ -349,6 +362,7 @@ final class AppState {
             self.syncBackgroundPiP()
             if !running {
                 EngineLog.shared.add("AGENT done steps=\(self.workspaceAgent.steps.count) answer=\(String(self.workspaceAgent.answer.prefix(300)))")
+                self.flushPendingInterjectionIfIdle()
             }
         }
         let resolveProfile: (String) -> AgentProfile? = { [weak self] name in
@@ -956,23 +970,38 @@ final class AppState {
             return send(trimmed, imageJPEG: imageJPEG, imageName: imageName,
                         fileText: fileText, fileName: fileName)
         }
-        stop()
-        if let last = messages.last, last.role == .assistant {
-            let content = last.content.trimmingCharacters(in: .whitespacesAndNewlines)
-            let canceled = content.isEmpty
-                || content == "已取消"
-                || content == L10n.t("已取消")
-                || content == "Cancelled"
-                || content == "Canceled"
-            if canceled,
-               last.reasoning.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-               (last.toolSteps?.isEmpty ?? true) {
-                messages.removeLast()
-            }
+        // 不打断当前输出：把插话放入队列，等本轮（生成 / Agent / 联网检索）结束后自动发送。
+        pendingInterjections.append(PendingInterjection(text: trimmed,
+                                                        imageJPEG: imageJPEG,
+                                                        imageName: imageName,
+                                                        fileText: fileText,
+                                                        fileName: fileName))
+        banner = "已排队插话，将在本轮输出完成后发送"
+        EngineLog.shared.add("INTERJECT queued count=\(pendingInterjections.count) text=\(String(trimmed.prefix(80)))")
+        return true
+    }
+
+    func clearPendingInterjections() {
+        guard !pendingInterjections.isEmpty else { return }
+        pendingInterjections.removeAll()
+        EngineLog.shared.add("INTERJECT cleared")
+    }
+
+    /// 当前轮输出结束且应用空闲时，把最早排队的插话作为新的用户消息发送。
+    func flushPendingInterjectionIfIdle() {
+        guard !chatBusy, let next = pendingInterjections.first else { return }
+        pendingInterjections.removeFirst()
+        let sent = send(next.text,
+                        imageJPEG: next.imageJPEG,
+                        imageName: next.imageName,
+                        fileText: next.fileText,
+                        fileName: next.fileName)
+        if sent {
+            banner = "插话已在本轮结束后发送"
+            EngineLog.shared.add("INTERJECT sent after round finished remaining=\(pendingInterjections.count)")
+        } else {
+            pendingInterjections.insert(next, at: 0)
         }
-        banner = "已插入对话，正在重新生成"
-        return send(trimmed, imageJPEG: imageJPEG, imageName: imageName,
-                    fileText: fileText, fileName: fileName)
     }
 
     var activeModelName: String {
@@ -1406,7 +1435,7 @@ final class AppState {
         let isCloud = cloud.enabled
         let budget: Int = isCloud
             ? max(60_000, min(400_000, cloud.contextLimit))
-            : max(512, settings.contextSize - settings.maxTokens - 256)
+            : max(512, settings.contextSize - min(settings.maxTokens, max(512, settings.contextSize / 2)) - 256)
         let fileLimit = isCloud ? 24_000 : 6_000
         var prepared: [ChatMessage] = []
         for message in prior where message.role != .system {
@@ -1444,13 +1473,17 @@ final class AppState {
     private func finishChatAgentRun(_ runID: UUID) {
         guard runID == chatAgentRunID else { return }
         chatAgentRunID = nil
-        guard !chatAgentAnswerConsumed else { return }
+        guard !chatAgentAnswerConsumed else {
+            flushPendingInterjectionIfIdle()
+            return
+        }
         chatAgentAnswerConsumed = true
         let answer = WorkspaceAgent.cleanAnswer(chatAgent.answer)
         let error = chatAgent.errorMessage
         guard let liveID = chatAgentLiveMessageID,
               let index = messages.firstIndex(where: { $0.id == liveID }) else {
             chatAgentLiveMessageID = nil
+            flushPendingInterjectionIfIdle()
             return
         }
         var message = messages[index]
@@ -1480,6 +1513,7 @@ final class AppState {
         if settings.haptics, !message.isError {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
+        flushPendingInterjectionIfIdle()
     }
 
     private func appendChatAgentStep(_ step: AgentStep) {
@@ -1541,7 +1575,9 @@ final class AppState {
             throw LlamaError.loadFailed(errorMessage ?? "模型未就绪")
         }
         let prompt = localPrompt(for: model, messages: messages, system: system, thinking: false, imageCount: 0)
-        let config = LlamaGenerationConfig(maxTokens: maxTokens,
+        // 本地 Agent 使用设置中的最大输出（默认 4096，可在设置中调至最高 10M）；
+        // 云端仍不设固定上限。实际生成长度由模型上下文窗口约束。
+        let config = LlamaGenerationConfig(maxTokens: max(4096, settings.maxTokens),
                                            temperature: 0.2,
                                            topP: 0.8,
                                            topK: 20,
@@ -1602,6 +1638,7 @@ final class AppState {
     }
 
     func newChat(workspaceURL: URL? = nil) {
+        pendingInterjections.removeAll()
         stop()
         persistCurrentConversation()
         engine.clearContext()
@@ -1626,6 +1663,7 @@ final class AppState {
             selectedTab = 0
             return
         }
+        pendingInterjections.removeAll()
         stop()
         persistCurrentConversation()
         engine.clearContext()
@@ -1883,6 +1921,7 @@ final class AppState {
         if settings.haptics, !messages[index].isError {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
+        flushPendingInterjectionIfIdle()
     }
 
     private func finishGeneration(_ result: Result<LlamaRunResult, Error>, index: Int) {
@@ -1921,6 +1960,7 @@ final class AppState {
         if settings.haptics, !messages[index].isError {
             UINotificationFeedbackGenerator().notificationOccurred(.success)
         }
+        flushPendingInterjectionIfIdle()
     }
 
     private func runtimeSystemPrompt() -> String {
@@ -1987,6 +2027,7 @@ final class AppState {
                     if self.settings.haptics {
                         UINotificationFeedbackGenerator().notificationOccurred(.success)
                     }
+                    self.flushPendingInterjectionIfIdle()
                 }
             } catch {
                 await MainActor.run {
@@ -2003,6 +2044,7 @@ final class AppState {
                         self.errorMessage = error.localizedDescription
                     }
                     self.saveMessages()
+                    self.flushPendingInterjectionIfIdle()
                 }
             }
         }
@@ -2054,7 +2096,7 @@ final class AppState {
     }
 
     private func trimmedHistory() -> [ChatMessage] {
-        let budget = max(512, settings.contextSize - settings.maxTokens - 128)
+        let budget = max(512, settings.contextSize - min(settings.maxTokens, max(512, settings.contextSize / 2)) - 128)
         var used = 0
         var kept: [ChatMessage] = []
         for message in messages.reversed() where message.role != .system {
@@ -2372,6 +2414,8 @@ final class AppState {
         if let data = UserDefaults.standard.data(forKey: settingsKey),
            let decoded = try? JSONDecoder().decode(AppSettings.self, from: data) {
             settings = decoded
+            // 旧版本默认 1024 过小，会导致 Agent 工具调用 JSON 被截断（输出超长）；自动提升到 4096。
+            if settings.maxTokens == 1024 { settings.maxTokens = 4096 }
         }
     }
 

@@ -282,8 +282,13 @@ struct SettingsView: View {
                 sliderRow("Top K", value: Binding(get: { Double(app.settings.topK) }, set: { app.settings.topK = Int($0) }), range: 0...100, step: 1, format: "%.0f")
                 sliderRow("Min P", value: Binding(get: { app.settings.minP }, set: { app.settings.minP = $0 }), range: 0...0.5, step: 0.01, format: "%.2f")
                 sliderRow("重复惩罚", value: Binding(get: { app.settings.repeatPenalty }, set: { app.settings.repeatPenalty = $0 }), range: 1...1.5, step: 0.01, format: "%.2f")
-                // 本地模型最大输出上限 1M（实际生成仍受上下文窗口约束）；云端不设固定上限。
-                sliderRow("最大输出", value: Binding(get: { Double(app.settings.maxTokens) }, set: { app.settings.maxTokens = Int($0) }), range: 256...1_000_000, step: 64, format: "%.0f")
+                // 本地模型最大输出上限 10M（实际生成仍受上下文窗口约束）；云端不设固定上限。
+                sliderRow("最大输出", value: Binding(get: { Double(app.settings.maxTokens) }, set: { app.settings.maxTokens = Int($0) }), range: 256...10_000_000, step: 128, format: "%.0f")
+                Text(L10n.pick(zh: "本地模型最高 10M tokens（实际生成长度仍受上下文窗口限制）；云端不设固定上限。",
+                               en: "Local models support up to 10M max output tokens (actual length is bounded by the context window); cloud requests have no fixed cap."))
+                    .font(.system(size: 9))
+                    .foregroundStyle(Theme.textTertiary)
+                    .lineSpacing(2)
             }
         }
     }

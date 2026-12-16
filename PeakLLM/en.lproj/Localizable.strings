@@ -2108,3 +2108,7 @@
 /* Steps cap */
 "仅显示最近 300 步（共 " = "Showing last 300 steps (of ";
 " 步）" = " steps)";
+"已排队插话，将在本轮输出完成后发送" = "Interjection queued; it will be sent after this round finishes";
+"插话已在本轮结束后发送" = "Queued interjection sent after this round finished";
+"排队插话" = "Queue interjection";
+"输入插话，本轮输出完成后自动发送…" = "Type an interjection; it will be sent after this round finishes…";

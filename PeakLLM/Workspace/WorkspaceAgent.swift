@@ -226,7 +226,7 @@ final class WorkspaceAgent {
             let output: String
             let finishReason: String?
             do {
-                let reply = try await generator(system, messages, highContext ? 16_384 : 768, toolSpecs)
+                let reply = try await generator(system, messages, highContext ? 16_384 : 4096, toolSpecs)
                 output = reply.text
                 finishReason = reply.finishReason
                 let piece = reply.reasoning.trimmingCharacters(in: .whitespacesAndNewlines)

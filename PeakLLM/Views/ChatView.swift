@@ -542,6 +542,32 @@ struct ChatView: View {
                 .padding(.horizontal, 6)
             }
 
+            if let pending = app.pendingInterjectionText {
+                HStack(spacing: 7) {
+                    Image(systemName: "clock.arrow.circlepath")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(Theme.amber)
+                    Text(L10n.pick(zh: "已排队插话：\(pending)", en: "Queued interjection: \(pending)"))
+                        .font(.system(size: 11))
+                        .foregroundStyle(Theme.textSecondary)
+                        .lineLimit(1)
+                    if app.pendingInterjectionCount > 1 {
+                        Text("+\(app.pendingInterjectionCount - 1)")
+                            .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(Theme.amber)
+                    }
+                    Spacer()
+                    Button(L10n.t("取消")) { app.clearPendingInterjections() }
+                        .font(.system(size: 10, weight: .medium))
+                        .foregroundStyle(Theme.textTertiary)
+                        .buttonStyle(.plain)
+                }
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.amber.opacity(0.08)))
+                .overlay(RoundedRectangle(cornerRadius: 10).stroke(Theme.amber.opacity(0.18), lineWidth: 1))
+            }
+
             attachmentPreview
 
             permissionBar
@@ -585,6 +611,7 @@ struct ChatView: View {
                 if app.chatBusy {
                     Button {
                         app.stop()
+                        app.flushPendingInterjectionIfIdle()
                     } label: {
                         Image(systemName: "stop.fill")
                             .font(.system(size: 13, weight: .bold))
@@ -600,7 +627,7 @@ struct ChatView: View {
                 Button {
                     sendOrInterject()
                 } label: {
-                    Image(systemName: app.chatBusy ? "arrow.down.circle.fill" : "arrow.up")
+                    Image(systemName: app.chatBusy ? "text.append" : "arrow.up")
                         .font(.system(size: 16, weight: .bold))
                         .foregroundStyle(canSendInput ? Color.black.opacity(0.9) : Theme.textTertiary)
                         .frame(width: 42, height: 42)
@@ -614,7 +641,7 @@ struct ChatView: View {
                 .buttonStyle(.plain)
                 .disabled(!canSendInput)
                 .opacity(canSendInput ? 1 : 0.65)
-                .accessibilityLabel(L10n.t(app.chatBusy ? "插入对话" : "发送"))
+                .accessibilityLabel(L10n.t(app.chatBusy ? "排队插话" : "发送"))
             }
 
             attachmentButtons
@@ -664,7 +691,7 @@ struct ChatView: View {
 
     private var inputPlaceholder: String {
         if app.chatBusy {
-            return "可直接插话，发送会打断当前输出…"
+            return L10n.pick(zh: "输入插话，本轮输出完成后自动发送…", en: "Type an interjection; it will be sent after this round finishes…")
         }
         return app.chatAgentMode ? "让 Agent 在工作区执行…" : "问点什么…"
     }
