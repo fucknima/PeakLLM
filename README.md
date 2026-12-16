@@ -312,6 +312,7 @@ export BUNDLE_ID="com.yourcompany.peakllm"
 - `clang` 的 WASM 编译支持 `wasm32-wasip1` 离线编译与运行；`wasm32-unknown-wasip1` 等资源目录已补齐 `libclang_rt.builtins.a`。
 - Developer SSH/SFTP 服务默认端口 `2222`（占用自动顺延），用户 `mobile` / `root` / `peakllm`，默认密码 `alpine`；SFTP 根目录为 App `Documents`。请在可信局域网使用并自行评估默认密码风险。
 - 内置终端与 SSH 共享 a-Shell 运行时读写锁；普通命令并发、`cd`/SSH 独占，输出采用 `poll` 非阻塞读取。
+- **全屏交互式终端**：工作区终端卡片置顶放大并实时流式显示输出；全屏终端为连续会话窗口（直接键入、内联提示符与光标、退格/光标移动/↑↓ 历史/Tab/Esc、硬件键盘方向键与 Ctrl+C），新增 **⌃C 中断** 与 **强制终止当前进程** 按钮（卡片与全屏终端均可操作）。
 - 终端、SSH 与 Agent `terminal` 工具默认不设置 timeout；提供 `timeout [选项] <秒数> <命令> [参数...]` 命令（支持小数与 `s/m/h/d` 后缀，秒数不设上限，`0` 表示不超时）；`terminal` 工具的 `timeout` 参数按模型输入原样设置，不再限制为 5–300 秒；仅显式指定时才终止命令。
 - 终端命令 `help`、`--help`、usage 与错误提示在英文界面下提供完整英文版本（中文界面下显示中文）；覆盖 `help`、`bash/zsh`、`pkg`、`sshd`、`swift/swiftc`、`xcodebuild/xcrun/xcode-select`、`codesign/ldid/zsign`、`peakdebug`、`adb`、`ipsw`、`plistutil`、`r2/rabin2`、文件与逆向命令等。
 - 新增原生 `env` / `printenv` 命令（终端与 SSH 均可用）：`env` 输出环境变量与 `PEAKLLM_BIN_DIRS` 等命令目录变量，`env --dirs` 列出全部命令目录与条目数；文件管理器新增只读「App 本体」与「命令快捷」跳转；启动时在数据工作区自动建立 `Workspace/AppBundle/{bin,Library/bin,PkgSeed/Documents/bin,npm/bin,node_modules/.bin}` 指向当前 App 本体的快捷链接（App 更新后自动刷新）并生成 `README.txt` 说明，Agent 系统提示同步注入命令目录摘要。

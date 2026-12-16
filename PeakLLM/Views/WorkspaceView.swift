@@ -20,7 +20,6 @@ struct WorkspaceView: View {
     @State private var searchText = ""
     @State private var searchResults: [WorkspaceEntry]?
     @State private var command = ""
-    @State private var terminalOutput = ""
     @State private var showTerminal = false
     @State private var showFileManager = ProcessInfo.processInfo.arguments.contains("--workspace-files")
 
@@ -31,11 +30,11 @@ struct WorkspaceView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 14) {
                     header
+                    terminalCard
                     tierCard
                     if app.workspace.tier.isEscape { escapeCard }
                     agentCard(agent: agent)
                     browserCard
-                    terminalCard
                 }
                 .padding(.horizontal, 16)
                 .padding(.top, 10)
@@ -65,8 +64,8 @@ struct WorkspaceView: View {
         .sheet(isPresented: $showAudit) {
             WorkspaceAuditView()
         }
-        .sheet(isPresented: $showTerminal) {
-            TerminalView().keyboardDismissOverlay()
+        .fullScreenCover(isPresented: $showTerminal) {
+            TerminalView()
         }
         .fullScreenCover(isPresented: $showFileManager, onDismiss: { load() }) {
             NavigationStack {
@@ -590,219 +589,136 @@ struct WorkspaceView: View {
     // MARK: - Terminal
 
     private var terminalCard: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack {
+        let session = app.terminalSession
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
                 Label("终端", systemImage: "terminal")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                Spacer()
-                if !TerminalSession.isDeveloper {
-                    Text("path-only shell · 无进程列表")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Theme.textPrimary)
+                if session.busy {
+                    ProgressView().controlSize(.mini).tint(Theme.amber)
+                    Text(L10n.pick(zh: "运行中", en: "running"))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(Theme.amber)
+                } else if !TerminalSession.isDeveloper {
+                    Text("path-only shell")
                         .font(.system(size: 8.5, design: .monospaced))
                         .foregroundStyle(Theme.textTertiary)
                 }
+                Spacer()
+                Button {
+                    session.interruptCurrent()
+                } label: {
+                    Text("⌃C")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Theme.amber)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.amber.opacity(0.12)))
+                }
+                .buttonStyle(.plain)
+                .disabled(!session.busy)
+                Button {
+                    session.forceTerminateCurrent()
+                } label: {
+                    Label("强制终止", systemImage: "stop.fill")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(session.busy ? Theme.red : Theme.textTertiary)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.red.opacity(session.busy ? 0.12 : 0.04)))
+                }
+                .buttonStyle(.plain)
+                .disabled(!session.busy)
                 Button {
                     showTerminal = true
                 } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 10, weight: .semibold))
+                    Label("全屏终端", systemImage: "arrow.up.left.and.arrow.down.right")
+                        .font(.system(size: 9.5, weight: .semibold))
                         .foregroundStyle(Theme.mint)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 5)
+                        .background(Capsule().fill(Theme.mint.opacity(0.10)))
                 }
                 .buttonStyle(.plain)
             }
-            if !terminalOutput.isEmpty {
+
+            ScrollViewReader { proxy in
                 ScrollView {
-                    Text(terminalOutput)
-                        .font(.system(size: 9.5, design: .monospaced))
-                        .foregroundStyle(Theme.textSecondary)
+                    Text(session.transcript.isEmpty ? terminalWelcome : session.transcript)
+                        .font(.system(size: 11.5, design: .monospaced))
+                        .foregroundStyle(Color(red: 0.80, green: 0.88, blue: 0.83))
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .textSelection(.enabled)
+                        .padding(10)
+                        .id("terminalBottom")
                 }
-                .frame(height: 150)
-                .padding(9)
-                .background(RoundedRectangle(cornerRadius: 10).fill(Theme.dynamicBlack(0.32)))
+                .frame(height: 320)
+                .background(RoundedRectangle(cornerRadius: 12).fill(Color.black.opacity(0.86)))
+                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Theme.hairline, lineWidth: 1))
+                .contentShape(Rectangle())
+                .onTapGesture { showTerminal = true }
+                .onChange(of: session.transcript) { _, _ in
+                    withAnimation(.easeOut(duration: 0.12)) {
+                        proxy.scrollTo("terminalBottom", anchor: .bottom)
+                    }
+                }
             }
-            HStack(spacing: 6) {
-                Text("$")
-                    .font(.system(size: 12, weight: .bold, design: .monospaced))
+
+            HStack(spacing: 7) {
+                Text("\(session.prompt) $")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundStyle(Theme.mint)
-                TextField("ls / cat README.md / write note.md hello / search 今天的新闻", text: $command)
-                    .font(.system(size: 11, design: .monospaced))
+                    .lineLimit(1)
+                TextField("输入命令，回车执行；点击上方区域打开全屏交互终端", text: $command)
+                    .font(.system(size: 12, design: .monospaced))
                     .foregroundStyle(Theme.textPrimary)
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                     .onSubmit { runCommand() }
-                Button {
-                    runCommand()
-                } label: {
-                    Image(systemName: "return")
-                        .font(.system(size: 11, weight: .bold))
-                        .foregroundStyle(Theme.mint)
+                    .disabled(session.busy)
+                if session.busy {
+                    ProgressView().controlSize(.mini).tint(Theme.amber)
+                } else {
+                    Button {
+                        runCommand()
+                    } label: {
+                        Image(systemName: "return")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundStyle(Theme.mint)
+                    }
+                    .buttonStyle(.plain)
                 }
-                .buttonStyle(.plain)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(RoundedRectangle(cornerRadius: 10).fill(Theme.dynamicWhite(0.04)))
+            .padding(.horizontal, 11)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 11).fill(Theme.dynamicWhite(0.04)))
+            .overlay(RoundedRectangle(cornerRadius: 11).stroke(Theme.hairline, lineWidth: 1))
+
             Text(TerminalSession.isDeveloper
-                 ? L10n.t("Developer 版：支持 ls / cd / cat / write / mkdir / rm / find / ps / top 以及完整 a-Shell 终端命令。")
-                 : L10n.t("支持 ls / cd / cat / write / mkdir / rm / find / roots / tier / search / fetch / skill / agent。iOS 不提供 ps/top/kill 或任意二进制执行。"))
-                .font(.system(size: 8.5))
+                 ? L10n.t("Developer 版：支持完整 a-Shell 终端（ls / cd / cat / python3 / clang / ffmpeg / pkg 等），全屏终端为交互式窗口，支持 ⌃C 中断与强制终止当前进程。")
+                 : L10n.t("支持 ls / cd / cat / write / mkdir / rm / find / roots / search / fetch / skill / agent；进入全屏终端可交互输入并随时中断。"))
+                .font(.system(size: 9))
                 .foregroundStyle(Theme.textTertiary)
                 .lineSpacing(2)
         }
-        .card(radius: 16, padding: 14)
+        .card(radius: 18, padding: 15)
+    }
+
+    private var terminalWelcome: String {
+        """
+        PeakLLM Terminal · \(TerminalSession.isDeveloper ? "Developer" : "Public")
+        \(app.terminalSession.prompt) $ 输入 help 查看命令
+        点击此区域进入全屏交互式终端；运行中可用 ⌃C / 强制终止打断。
+        """
     }
 
     private func runCommand() {
         let raw = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !raw.isEmpty, !app.terminalSession.busy else { return }
         command = ""
-        guard !raw.isEmpty else { return }
-        appendTerminal("$ \(raw)")
-        let pieces = raw.split(separator: " ", maxSplits: 1).map(String.init)
-        let cmd = pieces.first?.lowercased() ?? ""
-        let arg = pieces.count > 1 ? pieces[1] : ""
-
-        switch cmd {
-        case "help":
-            appendTerminal("ls [path] · cd <path> · cat <path> · write <path> <text> · mkdir <path> · rm <path>")
-            appendTerminal("find <path> <query> · roots · tier <0-3> · search <query> · fetch <url> · skill <name> · agent <task> · clear")
-        case "clear":
-            terminalOutput = ""
-        case "pwd":
-            appendTerminal(currentPath)
-        case "roots":
-            for root in app.workspace.roots {
-                appendTerminal("\(root.name) [\(root.engine.label)] \(root.path)\(root.readOnly ? " (ro)" : "")")
-            }
-        case "ls":
-            let target = resolve(arg.isEmpty ? currentPath : arg)
-            do {
-                let items = try app.workspace.list(target)
-                appendTerminal(L10n.t("\(target) · \(items.count) 项"))
-                for item in items.prefix(60) {
-                    appendTerminal("\(item.isDirectory ? "d" : "-") \(item.name)\(item.isDirectory ? "/" : "  \(item.sizeText)")")
-                }
-            } catch { appendTerminal("ls: \(error.localizedDescription)") }
-        case "cd":
-            let target = resolve(arg.isEmpty ? (app.workspace.selectedRoot?.path ?? currentPath) : arg)
-            do {
-                _ = try app.workspace.list(target)
-                currentPath = target
-                searchResults = nil
-                load()
-                appendTerminal("cd \(target)")
-            } catch { appendTerminal("cd: \(error.localizedDescription)") }
-        case "cat":
-            let target = resolve(arg)
-            do {
-                let data = try app.workspace.read(target, maxBytes: 200_000)
-                appendTerminal(String(decoding: data, as: UTF8.self))
-            } catch { appendTerminal("cat: \(error.localizedDescription)") }
-        case "write":
-            let writeParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
-            guard writeParts.count == 2 else { appendTerminal(L10n.t("用法：write <path> <text>")); break }
-            let target = resolve(writeParts[0])
-            do {
-                try app.workspace.write(target, data: Data(writeParts[1].utf8))
-                appendTerminal(L10n.t("写入 \(target)"))
-                load()
-            } catch { appendTerminal("write: \(error.localizedDescription)") }
-        case "mkdir":
-            let target = resolve(arg)
-            do { try app.workspace.mkdir(target); appendTerminal(L10n.t("创建 \(target)")); load() }
-            catch { appendTerminal("mkdir: \(error.localizedDescription)") }
-        case "rm":
-            let target = resolve(arg)
-            do { try app.workspace.remove(target); appendTerminal(L10n.t("删除 \(target)")); load() }
-            catch { appendTerminal("rm: \(error.localizedDescription)") }
-        case "find":
-            let findParts = arg.split(separator: " ", maxSplits: 1).map(String.init)
-            guard findParts.count == 2 else { appendTerminal(L10n.t("用法：find <path> <query>")); break }
-            do {
-                let hits = try app.workspace.search(resolve(findParts[0]), query: findParts[1])
-                appendTerminal(L10n.t("找到 \(hits.count) 项"))
-                for hit in hits.prefix(60) { appendTerminal(hit.path) }
-            } catch { appendTerminal("find: \(error.localizedDescription)") }
-        case "tier":
-            guard let index = Int(arg), let tier = WorkspaceTier(rawValue: index) else {
-                appendTerminal(L10n.t("用法：tier 0|1|2|3"))
-                break
-            }
-            requestTier(tier)
-            appendTerminal(L10n.t("切换权限 → \(tier.title)"))
-        case "search":
-            guard app.settings.webAccessEnabled else { appendTerminal(L10n.t("联网未开启，请先打开“联网”")); break }
-            appendTerminal(L10n.t("搜索 \(arg)…"))
-            Task { @MainActor in
-                do {
-                    let hits = try await WebTools.search(arg, limit: 5)
-                    for hit in hits { appendTerminal("\(hit.title)\n\(hit.url)\n\(hit.snippet)") }
-                } catch { appendTerminal("search: \(error.localizedDescription)") }
-            }
-        case "fetch":
-            guard app.settings.webAccessEnabled else { appendTerminal(L10n.t("联网未开启")); break }
-            guard let url = URL(string: arg) else { appendTerminal(L10n.t("URL 无效")); break }
-            Task { @MainActor in
-                do {
-                    let page = try await WebTools.fetch(url)
-                    appendTerminal(String(page.text.prefix(4000)))
-                } catch { appendTerminal("fetch: \(error.localizedDescription)") }
-            }
-        case "skill":
-            if let skill = app.skills.skill(named: arg) {
-                appendTerminal("# \(skill.name)\n\(String(skill.content.prefix(4000)))")
-            } else {
-                appendTerminal(L10n.t("未找到 Skill：\(arg)"))
-            }
-        case "agent":
-            guard !arg.isEmpty else { appendTerminal(L10n.t("用法：agent <任务>")); break }
-            app.workspaceAgent.task = arg
-            app.startWorkspaceAgent()
-            appendTerminal(L10n.t("Agent 已启动"))
-        case "ps":
-            if TerminalSession.isDeveloper {
-                Task { @MainActor in
-                    let output = await SystemProcessTools.psOutput(filter: arg.isEmpty ? nil : arg)
-                    appendTerminal(output)
-                }
-            } else {
-                appendTerminal(L10n.t("iOS 沙盒不提供进程列表或任意二进制执行。可用工作区文件工具、Agent、联网搜索；沙盒逃逸档位可浏览漏洞支持的目录。"))
-            }
-        case "top":
-            if TerminalSession.isDeveloper {
-                Task { @MainActor in
-                    appendTerminal(await SystemProcessTools.topOutput())
-                }
-            } else {
-                appendTerminal(L10n.t("iOS 沙盒不提供进程列表或任意二进制执行。可用工作区文件工具、Agent、联网搜索；沙盒逃逸档位可浏览漏洞支持的目录。"))
-            }
-        case "kill", "sudo", "ssh":
-            if TerminalSession.isDeveloper {
-                if cmd == "ssh" {
-                    appendTerminal(L10n.t("请在终端页使用 ssh / sshd；这里仅提供工作区快捷命令。"))
-                } else {
-                    appendTerminal(L10n.t("iOS 沙盒不提供 kill/sudo；进程信息可用 ps。"))
-                }
-            } else {
-                appendTerminal(L10n.t("iOS 沙盒不提供进程列表或任意二进制执行。可用工作区文件工具、Agent、联网搜索；沙盒逃逸档位可浏览漏洞支持的目录。"))
-            }
-        default:
-            appendTerminal(L10n.t("未知命令：\(cmd)。输入 help 查看。"))
-        }
-    }
-
-    private func resolve(_ path: String) -> String {
-        let trimmed = path.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.hasPrefix("/") { return trimmed }
-        if trimmed.isEmpty { return currentPath }
-        return (currentPath as NSString).appendingPathComponent(trimmed)
-    }
-
-    private func appendTerminal(_ line: String) {
-        terminalOutput += line + "\n"
-        if terminalOutput.count > 300_000 {
-            terminalOutput = String(terminalOutput.suffix(240_000))
+        Task { @MainActor in
+            await app.terminalSession.run(raw)
         }
     }
 }

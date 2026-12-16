@@ -1,6 +1,80 @@
 import Foundation
 import Darwin
 
+/// 单次终端命令的运行控制器：支持流式输出缓冲与用户中断/强制终止。
+final class AShellRunControl: @unchecked Sendable {
+    private let lock = NSLock()
+    private var liveBuffer = ""
+    private var everProducedLive = false
+    private var interrupted = false
+    private var force = false
+    private var killHandler: ((Bool) -> Void)?
+
+    var isCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return interrupted
+    }
+
+    var isForceCancelled: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return force
+    }
+
+    var hasEverProducedLive: Bool {
+        lock.lock(); defer { lock.unlock() }
+        return everProducedLive
+    }
+
+    func appendLive(_ text: String) {
+        guard !text.isEmpty else { return }
+        lock.lock()
+        everProducedLive = true
+        liveBuffer += text
+        if liveBuffer.count > 1_000_000 {
+            liveBuffer = String(liveBuffer.suffix(800_000))
+        }
+        lock.unlock()
+    }
+
+    func drainLive() -> String {
+        lock.lock(); defer { lock.unlock() }
+        let text = liveBuffer
+        liveBuffer = ""
+        return text
+    }
+
+    func setKillHandler(_ handler: @escaping (Bool) -> Void) {
+        lock.lock()
+        killHandler = handler
+        let cancelled = interrupted
+        let forceNow = force
+        lock.unlock()
+        if cancelled { handler(forceNow) }
+    }
+
+    func clearKillHandler() {
+        lock.lock(); killHandler = nil; lock.unlock()
+    }
+
+    func interrupt() {
+        lock.lock()
+        let already = interrupted
+        interrupted = true
+        let handler = killHandler
+        lock.unlock()
+        if !already { handler?(false) }
+    }
+
+    func forceKill() {
+        lock.lock()
+        interrupted = true
+        force = true
+        let handler = killHandler
+        lock.unlock()
+        handler?(true)
+    }
+}
+
 /// 加载内嵌的 a-Shell `ios_system` 运行时，让开发者版终端可以调用 a-Shell 的命令框架。
 /// 运行时文件只在 ReleaseDev 构建时由 scripts/build_variants.sh 复制进 App。
 final class AShellBridge {
@@ -11,6 +85,10 @@ final class AShellBridge {
     private typealias InitEnvFn = @convention(c) () -> Void
     private typealias GetStatusFn = @convention(c) () -> Int32
     private typealias KillFn = @convention(c) () -> Int32
+    private typealias CurrentPidFn = @convention(c) () -> Int32
+    private typealias InterruptPidFn = @convention(c) (Int32) -> Int32
+    private typealias KillPidFn = @convention(c) (Int32, Int32) -> Int32
+    private typealias KillWorkerFn = @convention(c) (Int32, Int32) -> Int32
     private typealias CommandsFn = @convention(c) () -> UnsafeMutableRawPointer?
     private typealias AddCommandListFn = @convention(c) (NSString?) -> UnsafeMutableRawPointer?
 
@@ -20,6 +98,10 @@ final class AShellBridge {
     private var initEnvFn: InitEnvFn?
     private var statusFn: GetStatusFn?
     private var killFn: KillFn?
+    private var currentPidFn: CurrentPidFn?
+    private var interruptPidFn: InterruptPidFn?
+    private var killPidFn: KillPidFn?
+    private var killWorkerFn: KillWorkerFn?
     private var addCommandListFn: AddCommandListFn?
     private var initialized = false
     private var loadAttempted = false
@@ -74,6 +156,18 @@ final class AShellBridge {
         statusFn = unsafeBitCast(dlsym(handle, "ios_getCommandStatus"), to: GetStatusFn.self)
         if let killSymbol = dlsym(handle, "ios_kill") {
             killFn = unsafeBitCast(killSymbol, to: KillFn.self)
+        }
+        if let symbol = dlsym(handle, "ios_currentPid") {
+            currentPidFn = unsafeBitCast(symbol, to: CurrentPidFn.self)
+        }
+        if let symbol = dlsym(handle, "ios_interruptpid") {
+            interruptPidFn = unsafeBitCast(symbol, to: InterruptPidFn.self)
+        }
+        if let symbol = dlsym(handle, "ios_killpid") {
+            killPidFn = unsafeBitCast(symbol, to: KillPidFn.self)
+        }
+        if let symbol = dlsym(handle, "ios_kill_worker") {
+            killWorkerFn = unsafeBitCast(symbol, to: KillWorkerFn.self)
         }
         addCommandListFn = unsafeBitCast(dlsym(handle, "addCommandList"), to: AddCommandListFn.self)
 
@@ -507,9 +601,11 @@ final class AShellBridge {
     /// - 使用读写锁：普通命令共享读锁，最多 28 个 dash/sh/python/编译等命令同时运行；
     ///   内置 SSH 或包含 cd/pushd/popd 的命令使用写锁独占，避免进程级 cwd 互相干扰。
     /// - 以 poll + 非阻塞 read 读取输出；默认不设置超时（timeout 为 nil 或 <= 0 表示无限等待），
-    ///   仅在显式指定 timeout 时调用 ios_kill 终止命令并返回已有输出与超时提示。
+    ///   仅在显式指定 timeout 或 control.interrupt()/forceKill() 时终止命令。
+    /// - control 不为 nil 时把输出实时推入 live 缓冲，供全屏终端流式显示。
     func run(_ command: String, cwd: String, timeout: TimeInterval? = nil,
-             exclusive: Bool = false, wasmClangDisabled: Bool = false) async -> String {
+             exclusive: Bool = false, wasmClangDisabled: Bool = false,
+             control: AShellRunControl? = nil) async -> String {
         _ = isAvailable
         guard initialized, let popenFn else {
             return "a-Shell 运行时未嵌入（仅 Developer 版本包含）"
@@ -522,7 +618,6 @@ final class AShellBridge {
         let shellCommand = (trimmed.contains(">") || trimmed.contains("2>")) ? trimmed : trimmed + " 2>&1"
         let popen = popenFn
         let status = statusFn
-        let kill = killFn
         let limit: TimeInterval? = {
             guard let timeout, timeout.isFinite, timeout > 0 else { return nil }
             return timeout
@@ -546,6 +641,7 @@ final class AShellBridge {
                     setenv("CCC_OVERRIDE_OPTIONS", "", 1)
                 }
                 defer {
+                    control?.clearKillHandler()
                     if wasmClangDisabled {
                         if let savedOverride {
                             setenv("CCC_OVERRIDE_OPTIONS", savedOverride, 1)
@@ -572,6 +668,7 @@ final class AShellBridge {
                 }) else {
                     let code = status?() ?? 0
                     let message = code != 0 ? "命令返回状态 \(code)（无法启动：\(trimmed)）" : "无法启动命令：\(trimmed)"
+                    control?.appendLive(message)
                     continuation.resume(returning: message)
                     return
                 }
@@ -582,6 +679,57 @@ final class AShellBridge {
                     _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
                 }
 
+                let currentPid = self.currentPidFn
+                let interruptPid = self.interruptPidFn
+                let killPid = self.killPidFn
+                let killWorker = self.killWorkerFn
+                let legacyKill = self.killFn
+                let candidatePid = currentPid?() ?? 0
+
+                func terminateCommand(force: Bool) {
+                    var details: [String] = []
+                    if candidatePid >= 0 {
+                        if force {
+                            if let killPid {
+                                let rc = killPid(candidatePid, 9)
+                                details.append("killpid(9)=\(rc)")
+                            }
+                            if let killWorker {
+                                let rc = killWorker(candidatePid, 9)
+                                details.append("worker(9)=\(rc)")
+                            }
+                            if let interruptPid {
+                                let rc = interruptPid(candidatePid)
+                                details.append("interrupt=\(rc)")
+                            }
+                            if let killPid {
+                                let rc = killPid(candidatePid, 15)
+                                details.append("killpid(15)=\(rc)")
+                            }
+                        } else {
+                            if let interruptPid {
+                                let rc = interruptPid(candidatePid)
+                                details.append("interrupt=\(rc)")
+                            }
+                            if let killPid {
+                                let rc = killPid(candidatePid, 2)
+                                details.append("killpid(2)=\(rc)")
+                            }
+                            if let killWorker {
+                                let rc = killWorker(candidatePid, 2)
+                                details.append("worker(2)=\(rc)")
+                            }
+                        }
+                    }
+                    let fallback = legacyKill?() ?? -1
+                    details.append("ios_kill=\(fallback)")
+                    NSLog("AShellBridge %@ pid=%d %@", force ? "forceKill" : "interrupt", candidatePid, details.joined(separator: " "))
+                }
+
+                control?.setKillHandler { force in
+                    terminateCommand(force: force)
+                }
+
                 let started = Date()
                 let deadline: Date? = limit.map { started.addingTimeInterval($0) }
                 var data = Data()
@@ -590,14 +738,59 @@ final class AShellBridge {
                 var timedOut = false
                 var truncated = false
                 var killed = false
+                var cancelledByUser = false
+                var forceCancelledByUser = false
+                var cancelHandled = false
+                var cancelDeadline: Date?
+                var lastCleanEmitted = ""
+                var lastStreamPush = Date.distantPast
+
+                func stableUTF8String(_ data: Data) -> String {
+                    if data.isEmpty { return "" }
+                    if let direct = String(data: data, encoding: .utf8) { return direct }
+                    let maxTrim = min(3, data.count)
+                    if maxTrim > 0 {
+                        for trim in 1...maxTrim {
+                            let end = data.count - trim
+                            if end > 0, let text = String(data: data.subdata(in: 0..<end), encoding: .utf8) {
+                                return text
+                            }
+                        }
+                    }
+                    return String(decoding: data, as: UTF8.self)
+                }
+
+                func flushLive(force: Bool) {
+                    guard let control else { return }
+                    let now = Date()
+                    if !force && now.timeIntervalSince(lastStreamPush) < 0.05 { return }
+                    lastStreamPush = now
+                    let clean = AShellBridge.cleanOutput(stableUTF8String(data))
+                    if clean == lastCleanEmitted { return }
+                    if clean.hasPrefix(lastCleanEmitted) {
+                        let delta = String(clean.dropFirst(lastCleanEmitted.count))
+                        if !delta.isEmpty {
+                            control.appendLive(delta)
+                            lastCleanEmitted = clean
+                        }
+                    } else {
+                        let oldChars = Array(lastCleanEmitted)
+                        let newChars = Array(clean)
+                        var common = 0
+                        while common < oldChars.count, common < newChars.count, oldChars[common] == newChars[common] {
+                            common += 1
+                        }
+                        if newChars.count > common {
+                            control.appendLive(String(newChars[common...]))
+                        }
+                        lastCleanEmitted = clean
+                    }
+                }
 
                 func killCommand() {
                     guard !killed else { return }
                     killed = true
-                    let rc = kill?() ?? 0
-                    if rc != 0 {
-                        NSLog("AShellBridge timeout kill -> %d", rc)
-                    }
+                    terminateCommand(force: true)
                 }
 
                 /// 非阻塞排空当前可读数据；返回 true 表示 EOF。
@@ -629,10 +822,21 @@ final class AShellBridge {
                 }
 
                 while true {
+                    if let control, control.isCancelled, !cancelHandled {
+                        cancelHandled = true
+                        cancelledByUser = true
+                        forceCancelledByUser = control.isForceCancelled
+                        killed = true
+                        cancelDeadline = Date().addingTimeInterval(forceCancelledByUser ? 0.3 : 0.9)
+                    }
+                    if let cancelDeadline, Date() >= cancelDeadline {
+                        break
+                    }
                     if drain() {
                         eof = true
                         break
                     }
+                    flushLive(force: false)
                     if truncated {
                         killCommand()
                         break
@@ -664,9 +868,10 @@ final class AShellBridge {
                     }
                 }
 
-                // 超时/超量终止后给运行时最多 1 秒清理线程并关闭管道写端。
+                // 超时/超量/用户终止后给运行时短暂清理线程并关闭管道写端。
                 if !eof && killed {
-                    let graceDeadline = Date().addingTimeInterval(1.0)
+                    let grace: TimeInterval = cancelledByUser ? (forceCancelledByUser ? 0.2 : 0.3) : 1.0
+                    let graceDeadline = Date().addingTimeInterval(grace)
                     while Date() < graceDeadline {
                         if drain() {
                             eof = true
@@ -677,31 +882,46 @@ final class AShellBridge {
                     }
                 }
 
+                flushLive(force: true)
                 if eof {
                     fclose(file)
                 }
                 // 若线程仍未退出，故意保留该 fd 不关闭：避免写端 SIGPIPE 或 fd 被复用导致进程崩溃。
-                // 该命令已在运行时侧调用 ios_kill 终止，后续命令会在互斥锁释放后继续执行。
 
                 let code = status?() ?? 0
-                var text = AShellBridge.cleanOutput(String(decoding: data, as: UTF8.self))
+                let cleanText = AShellBridge.cleanOutput(String(decoding: data, as: UTF8.self))
+                var notice = ""
                 if truncated {
-                    if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
-                    text += "⚠️ 输出超过 4 MB，已终止命令：\(trimmed)\n"
+                    if !cleanText.isEmpty, !cleanText.hasSuffix("\n") { notice += "\n" }
+                    notice += "⚠️ 输出超过 4 MB，已终止命令：\(trimmed)\n"
                 } else if timedOut {
-                    if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
+                    if !cleanText.isEmpty, !cleanText.hasSuffix("\n") { notice += "\n" }
                     let seconds = String(format: "%.0f", limit ?? 0)
                     if L10n.isEnglish {
-                        text += "⏱ Command timed out after \(seconds)s and was terminated: \(trimmed)\n"
-                        text += "Tip: terminal has no timeout by default; set the terminal tool `timeout` parameter or prefix the command with `timeout <seconds> <command>` (any positive seconds)."
+                        notice += "⏱ Command timed out after \(seconds)s and was terminated: \(trimmed)\n"
+                        notice += "Tip: terminal has no timeout by default; set the terminal tool `timeout` parameter or prefix the command with `timeout <seconds> <command>` (any positive seconds)."
                     } else {
-                        text += "⏱ 命令执行超时（\(seconds) 秒），已终止：\(trimmed)\n"
-                        text += "提示：终端默认不设置超时；可用 terminal 工具的 timeout 参数，或在命令前加 `timeout <秒数> <命令>`（秒数不限）。"
+                        notice += "⏱ 命令执行超时（\(seconds) 秒），已终止：\(trimmed)\n"
+                        notice += "提示：终端默认不设置超时；可用 terminal 工具的 timeout 参数，或在命令前加 `timeout <秒数> <命令>`（秒数不限）。"
                     }
-                } else if text.isEmpty && code != 0 {
-                    text = "命令返回状态 \(code)"
+                } else if cancelledByUser {
+                    if !cleanText.isEmpty, !cleanText.hasSuffix("\n") { notice += "\n" }
+                    if forceCancelledByUser {
+                        notice += L10n.isEnglish
+                            ? "⏹ Force terminated: \(trimmed)\n"
+                            : "⏹ 已强制终止：\(trimmed)\n"
+                    } else {
+                        notice += L10n.isEnglish
+                            ? "^C Interrupted: \(trimmed)\n"
+                            : "^C 已中断：\(trimmed)\n"
+                    }
+                } else if cleanText.isEmpty && code != 0 {
+                    notice = "命令返回状态 \(code)"
                 }
-                continuation.resume(returning: text)
+                if let control, !notice.isEmpty {
+                    control.appendLive(notice)
+                }
+                continuation.resume(returning: cleanText + notice)
             }
         }
     }

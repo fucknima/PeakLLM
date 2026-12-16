@@ -407,7 +407,8 @@ enum DeveloperTools {
                     cwd: String,
                     workspace: WorkspaceManager,
                     rawLine: String = "",
-                    timeout: TimeInterval? = nil) async -> String? {
+                    timeout: TimeInterval? = nil,
+                    control: AShellRunControl? = nil) async -> String? {
         ensurePrefix()
         switch command {
         case "pkg", "pkg-ashell", "apkg":
@@ -418,7 +419,7 @@ enum DeveloperTools {
             }
             let nativeArgs = args.map(shellQuote).joined(separator: " ")
             let line = "pkg" + (nativeArgs.isEmpty ? "" : " " + nativeArgs)
-            return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout)
+            return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout, control: control)
         case "apt", "apt-get", "apt-cache":
             return apt(command: command, args: args)
         case "dpkg", "dpkg-deb":
@@ -429,7 +430,7 @@ enum DeveloperTools {
             guard AShellBridge.shared.isAvailable else {
                 return L10n.pick(zh: "\(command): 需要 a-Shell 运行时（仅 Developer 版嵌入 AShellRuntime 后可用）", en: "\(command): requires the a-Shell runtime (available when the Developer edition embeds AShellRuntime)")
             }
-            return await runCompatShell(shell: command, args: args, cwd: cwd, workspace: workspace, timeout: timeout)
+            return await runCompatShell(shell: command, args: args, cwd: cwd, workspace: workspace, timeout: timeout, control: control)
         case "sh", "dash":
             guard AShellBridge.shared.isAvailable else {
                 return "\(command): 需要 a-Shell 运行时（仅 Developer 版嵌入 AShellRuntime 后可用）"
@@ -439,7 +440,7 @@ enum DeveloperTools {
             let rest = parts.count > 1 ? String(parts[1]) : ""
             // a-Shell 2.4.0 内置 POSIX dash 框架（支持 ; && | 重定向等完整 POSIX 语法）；
             // sh 映射到 dash（a-Shell 自带的 sh_main 不支持分号等语法）。
-            return await AShellBridge.shared.run("dash" + (rest.isEmpty ? "" : " " + rest), cwd: cwd, timeout: timeout)
+            return await AShellBridge.shared.run("dash" + (rest.isEmpty ? "" : " " + rest), cwd: cwd, timeout: timeout, control: control)
         case "ashell", "ashell-runtime":
             return ashellStatus()
         case "sqlite3":
@@ -458,13 +459,13 @@ enum DeveloperTools {
             guard AShellBridge.shared.isAvailable else {
                 return L10n.pick(zh: "gawk: 需要 a-Shell 运行时（gawk.wasm3 随 Developer 版嵌入）", en: "gawk: requires the a-Shell runtime (gawk.wasm3 is bundled with the Developer edition)")
             }
-            return await AShellBridge.shared.run(rawLine, cwd: cwd, timeout: timeout)
+            return await AShellBridge.shared.run(rawLine, cwd: cwd, timeout: timeout, control: control)
         case "zip", "unzip", "funzip", "zipnote", "zipsplit", "zipcloak", "unzipsfx", "zcat":
             guard AShellBridge.shared.isAvailable else {
                 return L10n.pick(zh: "\(command): 需要 a-Shell 运行时（Developer 版内置 zip/unzip wasm 命令）", en: "\(command): requires the a-Shell runtime (the Developer edition bundles zip/unzip wasm commands)")
             }
             let bridgeLine = command == "zcat" ? "gunzip -c " + args.map(shellQuote).joined(separator: " ") : rawLine
-            return await AShellBridge.shared.run(bridgeLine, cwd: cwd, timeout: timeout)
+            return await AShellBridge.shared.run(bridgeLine, cwd: cwd, timeout: timeout, control: control)
         case "7z", "7za", "7zr":
             return await sevenZip(args: args, rawLine: rawLine, cwd: cwd)
         case "rar":
@@ -552,7 +553,8 @@ enum DeveloperTools {
                                args: [String],
                                cwd: String,
                                workspace: WorkspaceManager?,
-                               timeout: TimeInterval? = nil) async -> String {
+                               timeout: TimeInterval? = nil,
+                               control: AShellRunControl? = nil) async -> String {
         if args.contains("--version") || args.contains("-version") || args.first == "-V" {
             return ShellCompat.versionLine(for: shell)
         }
@@ -635,7 +637,7 @@ enum DeveloperTools {
         let translated = prefix + ShellCompat.translate(rawScript, shell: shell)
         var line = "dash -c " + shellQuote(translated)
         for value in positional { line += " " + shellQuote(value) }
-        return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout)
+        return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout, control: control)
     }
 
     private static func compatResolvePath(_ path: String, cwd: String, workspace: WorkspaceManager?) -> String {

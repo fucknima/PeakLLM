@@ -2121,3 +2121,4 @@
 "输入插话，本轮输出完成后自动发送…" = "Type an interjection; it will be sent after this round finishes…";
 "App 本体" = "App Bundle";
 "命令快捷" = "Command links";
+"强制终止" = "Force kill";

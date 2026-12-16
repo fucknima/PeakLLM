@@ -18,6 +18,11 @@ final class TerminalSession {
     private let workspace: WorkspaceManager
     private let skills: SkillStore
     private var rawLine = ""
+    private var activeControl: AShellRunControl?
+    private var livePumpTask: Task<Void, Never>?
+    private var streamedCurrentRun = false
+    private(set) var runningCommand: String?
+    var canInterrupt: Bool { busy && activeControl != nil }
 
     static let isDeveloper: Bool = {
 #if PEAKLLM_DEVELOPER
@@ -60,6 +65,28 @@ final class TerminalSession {
     func clear() {
         transcript = ""
         history.removeAll()
+    }
+
+    /// Ctrl+C：请求中断当前正在运行的终端命令。
+    func interruptCurrent() {
+        guard busy, let control = activeControl else { return }
+        EngineLog.shared.add("TERMINAL interrupt \(runningCommand ?? "")")
+        control.interrupt()
+    }
+
+    /// 强制终止当前进程（SIGKILL 级）。
+    func forceTerminateCurrent() {
+        guard busy, let control = activeControl else { return }
+        EngineLog.shared.add("TERMINAL force kill \(runningCommand ?? "")")
+        control.forceKill()
+    }
+
+    private func appendTranscriptText(_ text: String) {
+        guard !text.isEmpty else { return }
+        transcript += text
+        if transcript.count > 240_000 {
+            transcript = String(transcript.suffix(200_000))
+        }
     }
 
     /// 统一处理超时：nil、<= 0、非有限值均表示不设置超时。
@@ -201,7 +228,14 @@ final class TerminalSession {
         let prefix = "\(prompt) $ \(original)\n"
         transcript += prefix
         busy = true
-        defer { busy = false }
+        runningCommand = original
+        defer {
+            livePumpTask?.cancel()
+            livePumpTask = nil
+            activeControl = nil
+            runningCommand = nil
+            busy = false
+        }
         var line = original
         var effectiveTimeout = Self.normalizedTimeout(timeout)
         if let invocation = Self.parseTimeoutInvocation(original) {
@@ -218,18 +252,44 @@ final class TerminalSession {
             }
         }
         rawLine = line
+        let control = AShellRunControl()
+        activeControl = control
+        streamedCurrentRun = false
+        livePumpTask?.cancel()
+        livePumpTask = Task { @MainActor [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: 55_000_000)
+                guard !Task.isCancelled else { break }
+                let chunk = control.drainLive()
+                guard let self else { break }
+                if !chunk.isEmpty {
+                    self.streamedCurrentRun = true
+                    self.appendTranscriptText(chunk)
+                }
+            }
+        }
         let output: String
         #if PEAKLLM_DEVELOPER
         if Self.shouldUseShell(line), AShellBridge.shared.isAvailable {
-            output = await AShellBridge.shared.run("dash -c " + Self.shellQuote(line), cwd: cwd, timeout: effectiveTimeout)
+            output = await AShellBridge.shared.run("dash -c " + Self.shellQuote(line),
+                                                   cwd: cwd, timeout: effectiveTimeout, control: control)
         } else {
-            output = await execute(line, timeout: effectiveTimeout)
+            output = await execute(line, timeout: effectiveTimeout, control: control)
         }
         #else
-        output = await execute(line, timeout: effectiveTimeout)
+        output = await execute(line, timeout: effectiveTimeout, control: control)
         #endif
-        if !output.isEmpty {
-            transcript += output.hasSuffix("\n") ? output : output + "\n"
+        livePumpTask?.cancel()
+        livePumpTask = nil
+        let remaining = control.drainLive()
+        if !remaining.isEmpty {
+            streamedCurrentRun = true
+            appendTranscriptText(remaining)
+        }
+        if streamedCurrentRun {
+            if !transcript.hasSuffix("\n") { transcript += "\n" }
+        } else if !output.isEmpty {
+            appendTranscriptText(output.hasSuffix("\n") ? output : output + "\n")
         }
         if transcript.count > 240_000 {
             transcript = String(transcript.suffix(200_000))
@@ -238,7 +298,7 @@ final class TerminalSession {
     }
 
     func appendNotice(_ text: String) {
-        transcript += text + "\n"
+        appendTranscriptText(text + "\n")
     }
 
     // MARK: - Execution
@@ -264,7 +324,7 @@ final class TerminalSession {
     }
     #endif
 
-    private func execute(_ line: String, timeout: TimeInterval?) async -> String {
+    private func execute(_ line: String, timeout: TimeInterval?, control: AShellRunControl? = nil) async -> String {
         var tokens = Self.tokenize(line)
         guard let command = tokens.first else { return "" }
         tokens.removeFirst()
@@ -282,11 +342,12 @@ final class TerminalSession {
                                                       cwd: cwd,
                                                       workspace: workspace,
                                                       rawLine: rawLine,
-                                                      timeout: timeout) {
+                                                      timeout: timeout,
+                                                      control: control) {
                 return handled
             }
             #endif
-            var output = try await executeCommand(command.lowercased(), tokens, timeout: timeout)
+            var output = try await executeCommand(command.lowercased(), tokens, timeout: timeout, control: control)
             if let redirect {
                 let path = try resolve(redirect.target)
                 if redirect.append {
@@ -303,7 +364,7 @@ final class TerminalSession {
         }
     }
 
-    private func executeCommand(_ command: String, _ args: [String], timeout: TimeInterval? = nil) async throws -> String {
+    private func executeCommand(_ command: String, _ args: [String], timeout: TimeInterval? = nil, control: AShellRunControl? = nil) async throws -> String {
         if !Self.isDeveloper && Self.developerCommands.contains(command) {
             return L10n.t("\(command) 仅在 Developer 版终端提供")
         }
@@ -467,7 +528,7 @@ final class TerminalSession {
         case "which":
             return whichCommand(args)
         case "env", "printenv":
-            return await envCommand(command, args: args, timeout: timeout)
+            return await envCommand(command, args: args, timeout: timeout, control: control)
         case "ps":
             let filter = args.first { arg in
                 !arg.hasPrefix("-") && arg.lowercased() != "aux"
@@ -597,7 +658,7 @@ final class TerminalSession {
         default:
             #if PEAKLLM_DEVELOPER
             if AShellBridge.shared.isAvailable {
-                return await AShellBridge.shared.run(rawLine, cwd: cwd, timeout: timeout)
+                return await AShellBridge.shared.run(rawLine, cwd: cwd, timeout: timeout, control: control)
             }
             #endif
             return L10n.t("未知命令：\(command)。输入 help 查看。")
@@ -638,7 +699,7 @@ final class TerminalSession {
         return name.allSatisfy { $0 == "_" || $0.isLetter || $0.isNumber }
     }
 
-    private func envCommand(_ command: String, args: [String], timeout: TimeInterval? = nil) async -> String {
+    private func envCommand(_ command: String, args: [String], timeout: TimeInterval? = nil, control: AShellRunControl? = nil) async -> String {
         if command == "printenv" {
             let env = currentEnvironment()
             if args.isEmpty {
@@ -692,7 +753,7 @@ final class TerminalSession {
         if AShellBridge.shared.isAvailable {
             if ignore {
                 let line = "env -i " + remaining.map(Self.shellQuote).joined(separator: " ")
-                return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout)
+                return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout, control: control)
             }
             var script: [String] = []
             for key in unset { script.append("unset \(key)") }
@@ -701,7 +762,7 @@ final class TerminalSession {
             }
             script.append("exec " + remaining.map(Self.shellQuote).joined(separator: " "))
             let line = "dash -c " + Self.shellQuote(script.joined(separator: "; "))
-            return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout)
+            return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout, control: control)
         }
         #endif
         return L10n.pick(zh: "env: 仅 Developer 版支持运行子命令；直接运行 env 查看环境变量与命令目录（env --dirs）",
