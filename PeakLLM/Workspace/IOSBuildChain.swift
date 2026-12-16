@@ -129,7 +129,7 @@ enum IOSBuildChain {
 
     // MARK: - xcrun / xcode-select / tool wrappers
 
-    static func xcrun(args: [String], cwd: String, timeout: TimeInterval) async -> String {
+    static func xcrun(args: [String], cwd: String, timeout: TimeInterval? = nil) async -> String {
         if args.isEmpty || args.contains("--help") || args.contains("-h") {
             return xcrunHelp
         }

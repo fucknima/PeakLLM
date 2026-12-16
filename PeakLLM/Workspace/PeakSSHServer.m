@@ -10,6 +10,7 @@
 //
 
 #import "PeakSSHServer.h"
+#include <math.h>
 #import <Foundation/Foundation.h>
 #import <pthread.h>
 #include <stdatomic.h>
@@ -349,12 +350,152 @@ static NSString *PeakShellQuote(NSString *value)
         [value stringByReplacingOccurrencesOfString:@"'" withString:@"'\\''"]];
 }
 
+static BOOL PeakSSHScanToken(NSString *text, NSUInteger *cursor, NSString **tokenOut)
+{
+    NSUInteger length = text.length;
+    NSUInteger index = *cursor;
+    NSCharacterSet *space = [NSCharacterSet whitespaceAndNewlineCharacterSet];
+    while (index < length && [space characterIsMember:[text characterAtIndex:index]]) index++;
+    if (index >= length) { *cursor = index; return NO; }
+    NSMutableString *token = [NSMutableString string];
+    unichar quote = 0;
+    BOOL escaped = NO;
+    while (index < length) {
+        unichar c = [text characterAtIndex:index];
+        if (escaped) {
+            [token appendFormat:@"%C", c];
+            escaped = NO;
+            index++;
+            continue;
+        }
+        if (c == '\\' && quote != '\'') {
+            escaped = YES;
+            index++;
+            continue;
+        }
+        if (quote) {
+            if (c == quote) quote = 0; else [token appendFormat:@"%C", c];
+            index++;
+            continue;
+        }
+        if (c == '\'' || c == '"') {
+            quote = c;
+            index++;
+            continue;
+        }
+        if ([space characterIsMember:c]) break;
+        [token appendFormat:@"%C", c];
+        index++;
+    }
+    *cursor = index;
+    if (tokenOut) *tokenOut = token;
+    return YES;
+}
+
+static BOOL PeakSSHParseTimeoutDuration(NSString *raw, NSTimeInterval *out)
+{
+    NSString *text = [[raw stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] lowercaseString];
+    if (!text.length) return NO;
+    double multiplier = 1;
+    unichar last = [text characterAtIndex:text.length - 1];
+    if (last >= 'a' && last <= 'z') {
+        switch (last) {
+            case 's': multiplier = 1; break;
+            case 'm': multiplier = 60; break;
+            case 'h': multiplier = 3600; break;
+            case 'd': multiplier = 86400; break;
+            default: return NO;
+        }
+        text = [text substringToIndex:text.length - 1];
+    }
+    if (!text.length) return NO;
+    errno = 0;
+    char *end = NULL;
+    double value = strtod(text.UTF8String, &end);
+    if (errno || !end || *end != '\0' || !isfinite(value) || value < 0) return NO;
+    double result = value * multiplier;
+    if (!isfinite(result) || result < 0) return NO;
+    if (out) *out = result;
+    return YES;
+}
+
+/// 识别行首 timeout 命令，返回 YES 表示该行以 timeout 开头（可能带 timeoutError）。
+static BOOL PeakSSHStripTimeoutPrefix(NSString *line, NSString **commandOut,
+                                      NSTimeInterval *timeoutOut, NSString **errorOut)
+{
+    NSUInteger cursor = 0;
+    NSString *token = nil;
+    if (!PeakSSHScanToken(line, &cursor, &token)) return NO;
+    if (![[token lowercaseString] isEqualToString:@"timeout"]) return NO;
+    while (PeakSSHScanToken(line, &cursor, &token)) {
+        if ([token isEqualToString:@"--help"] || [token isEqualToString:@"-h"]) {
+            if (errorOut) *errorOut = @"help";
+            return YES;
+        }
+        if ([token isEqualToString:@"--"]) continue;
+        if ([token hasPrefix:@"-"] && token.length > 1) {
+            if ([token isEqualToString:@"-s"] || [token isEqualToString:@"--signal"] ||
+                [token isEqualToString:@"-k"] || [token isEqualToString:@"--kill-after"]) {
+                NSString *ignored = nil;
+                if (!PeakSSHScanToken(line, &cursor, &ignored)) {
+                    if (errorOut) *errorOut = [NSString stringWithFormat:@"%@ requires an argument", token];
+                    return YES;
+                }
+                continue;
+            }
+            if ([token isEqualToString:@"-v"] || [token isEqualToString:@"--verbose"] ||
+                [token isEqualToString:@"--preserve-status"] || [token isEqualToString:@"--foreground"] ||
+                [token hasPrefix:@"--signal="] || [token hasPrefix:@"--kill-after="] ||
+                [token hasPrefix:@"-s"] || [token hasPrefix:@"-k"]) {
+                continue;
+            }
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"invalid option '%@'", token];
+            return YES;
+        }
+        NSTimeInterval seconds = 0;
+        if (!PeakSSHParseTimeoutDuration(token, &seconds)) {
+            if (errorOut) *errorOut = [NSString stringWithFormat:@"invalid duration '%@'", token];
+            return YES;
+        }
+        NSString *remaining = [[line substringFromIndex:MIN(cursor, line.length)]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if (!remaining.length) {
+            if (errorOut) *errorOut = @"missing command";
+            return YES;
+        }
+        if (commandOut) *commandOut = remaining;
+        if (timeoutOut) *timeoutOut = seconds;
+        return YES;
+    }
+    if (errorOut) *errorOut = @"missing duration and command";
+    return YES;
+}
+
 static void PeakSSHFinishChannel(ssh_channel channel, int exitStatus);
 static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
                            NSString *line, BOOL terminalMode)
 {
     NSString *trimmed = [line stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
     if (!trimmed.length) return;
+
+    NSTimeInterval sshTimeout = 0; // 0 表示默认不设置 timeout
+    NSString *timeoutCommand = nil;
+    NSString *timeoutError = nil;
+    NSTimeInterval lineTimeout = 0;
+    if (PeakSSHStripTimeoutPrefix(trimmed, &timeoutCommand, &lineTimeout, &timeoutError)) {
+        if (timeoutError.length) {
+            if (![timeoutError isEqualToString:@"help"]) {
+                PeakChannelWriteString(channel, [NSString stringWithFormat:@"timeout: %@\r\n", timeoutError]);
+            }
+            NSString *usage = PeakSSHIsEnglishUI()
+                ? @"Usage: timeout [OPTION] <seconds> COMMAND [ARG]...\r\n  Seconds accept decimals and s/m/h/d suffixes with no upper limit; 0 disables timeout. Terminal has no timeout by default.\r\n"
+                : @"用法：timeout [选项] <秒数> <命令> [参数...]\r\n  秒数支持小数与 s/m/h/d 后缀，不设上限；0 表示不超时。终端默认不设置 timeout。\r\n";
+            PeakChannelWriteString(channel, usage);
+            return;
+        }
+        trimmed = timeoutCommand;
+        sshTimeout = lineTimeout > 0 ? lineTimeout : 0;
+    }
 
     NSRange spaceRange = [trimmed rangeOfCharacterFromSet:[NSCharacterSet whitespaceCharacterSet]];
     NSString *command = spaceRange.location == NSNotFound
@@ -432,7 +573,7 @@ static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
                 @"  shell     sh/dash · python3 · perl · vim · clang · wasmkit · ffmpeg · curl\r\n"
                 @"  tools     ssh · scp · sftp · gix/lg2 · gawk · zip/unzip · unrar · tar · make\r\n"
                 @"            node · lua · jq · sqlite3 · gzip · awk · sed · grep · find\r\n"
-                @"  builtins  cd · pwd · export · unset · env [--dirs] · printenv · clear · exit\r\n"
+                @"  builtins  cd · pwd · export · unset · env [--dirs] · timeout <sec> <cmd> · clear · exit\r\n"
                 @"  server    ssh -p %ld mobile@<device-ip>  (password alpine, users mobile/root/peakllm)\r\n"
                 @"  sftp      sftp -P %ld mobile@<device-ip>\r\n"
                 @"  note      Use interactive full-screen programs (vim editing, top, etc.) in the App; SSH is a line shell + SFTP.\r\n",
@@ -444,7 +585,7 @@ static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
                 @"  shell     sh/dash · python3 · perl · vim · clang · wasmkit · ffmpeg · curl\r\n"
                 @"  tools     ssh · scp · sftp · gix/lg2 · gawk · zip/unzip · unrar · tar · make\r\n"
                 @"            node · lua · jq · sqlite3 · gzip · awk · sed · grep · find\r\n"
-                @"  builtins  cd · pwd · export · unset · env [--dirs] · printenv · clear · exit\r\n"
+                @"  builtins  cd · pwd · export · unset · env [--dirs] · timeout <sec> <cmd> · clear · exit\r\n"
                 @"  server    ssh -p %ld mobile@<device-ip>  (密码 alpine，用户 mobile/root/peakllm)\r\n"
                 @"  sftp      sftp -P %ld mobile@<device-ip>\r\n"
                 @"  注意：交互式全屏程序（vim 编辑、top 等）请在 App 内使用；SSH 为行式 shell + SFTP。\r\n",
@@ -504,15 +645,7 @@ static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
         }
     }
 
-    NSTimeInterval sshTimeout = 30.0;
-    NSString *firstLower = firstWord.lowercaseString ?: @"";
-    // 原生 pkg 安装/下载与端侧编译/排版可能耗时较久，SSH 侧按命令类型放宽超时。
-    if ([@[@"pkg", @"pkg-ashell", @"apkg", @"apt", @"apt-get", @"curl", @"wget", @"pip", @"pip3"] containsObject:firstLower]) {
-        sshTimeout = 600.0;
-    } else if ([@[@"swift", @"swiftc", @"xcodebuild", @"clang", @"clang++", @"make",
-                  @"pdflatex", @"latex", @"xelatex", @"lualatex", @"luatex", @"tex"] containsObject:firstLower]) {
-        sshTimeout = 240.0;
-    }
+    // 默认不设置 timeout；仅在行首使用 timeout 命令或显式参数时生效。
     PeakIOSRuntimeLock();
     const char *cwd = state.cwd.fileSystemRepresentation;
     if (cwd) chdir(cwd);
@@ -549,7 +682,8 @@ static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
     BOOL timedOut = NO;
     BOOL killed = NO;
     BOOL writeFailed = NO;
-    NSTimeInterval deadline = [NSDate timeIntervalSinceReferenceDate] + sshTimeout;
+    BOOL hasTimeout = sshTimeout > 0;
+    NSTimeInterval deadline = hasTimeout ? [NSDate timeIntervalSinceReferenceDate] + sshTimeout : 0;
 
     while (1) {
         while (1) {
@@ -577,7 +711,7 @@ static void PeakSSHRunLine(ssh_channel channel, PeakSSHShellState *state,
         }
         if (eof || writeFailed) break;
         NSTimeInterval now = [NSDate timeIntervalSinceReferenceDate];
-        if (now >= deadline) {
+        if (hasTimeout && now >= deadline) {
             timedOut = YES;
             if (!killed) {
                 killed = YES;

@@ -62,25 +62,127 @@ final class TerminalSession {
         history.removeAll()
     }
 
-    /// 按命令类型选择 a-Shell 超时：普通命令 20 秒，编译/联网/包管理等可能较慢的命令 75 秒。
-    nonisolated static func commandTimeout(for line: String) -> TimeInterval {
-        let first = line.trimmingCharacters(in: .whitespacesAndNewlines)
-            .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == ";" || $0 == "|" || $0 == "&" || $0 == "\n" })
-            .first.map { String($0).lowercased() } ?? ""
-        if first == "ipsw" && line.lowercased().contains("download") { return 900 }
-        if first == "pkg" || first == "pkg-ashell" || first == "apkg" { return 600 }
-        if first == "swiftc" || first == "swift" { return 180 }
-        if first == "xcrun" || first == "xcodebuild" { return 240 }
-        if first == "peakdebug" || first == "peakdbg" || first == "iosdebug" { return 320 }
-        let slow: Set<String> = [
-            "clang", "clang++", "wasm-ld", "lld", "ffmpeg", "ffprobe", "pip", "pip3",
-            "pkg", "apt", "apt-get", "dpkg", "dpkg-deb", "curl", "wget", "ssh", "scp", "sftp",
-            "git", "gix", "make", "cmake", "tar", "gzip", "gunzip", "zip", "unzip", "rar", "unrar",
-            "node", "python", "python3", "perl", "wasmkit", "gawk", "nmap", "speedtest-cli", "speedtest", "nc", "ncat",
-            "adb", "ipsw", "idevicerestore", "frida", "frida-ps", "radare2", "r2", "rabin2", "rahash2", "radiff2", "rafind2",
-            "file", "strings", "class-dump", "otool", "nm", "plistutil"
-        ]
-        return slow.contains(first) ? 75 : 20
+    /// 统一处理超时：nil、<= 0、非有限值均表示不设置超时。
+    nonisolated static func normalizedTimeout(_ value: TimeInterval?) -> TimeInterval? {
+        guard let value, value.isFinite, value > 0 else { return nil }
+        return value
+    }
+
+    struct TimeoutInvocation {
+        let timeout: TimeInterval?
+        let command: String
+        let error: String?
+    }
+
+    /// 词法扫描下一个 token（支持单/双引号与反斜杠转义），返回 token 与结束位置。
+    nonisolated private static func scanToken(in text: String, from start: String.Index) -> (value: String, end: String.Index)? {
+        var index = start
+        while index < text.endIndex, text[index].isWhitespace {
+            index = text.index(after: index)
+        }
+        guard index < text.endIndex else { return nil }
+        var value = ""
+        var quote: Character?
+        var escaped = false
+        var cursor = index
+        while cursor < text.endIndex {
+            let char = text[cursor]
+            if escaped {
+                value.append(char)
+                escaped = false
+                cursor = text.index(after: cursor)
+                continue
+            }
+            if char == "\\" && quote != "'" {
+                escaped = true
+                cursor = text.index(after: cursor)
+                continue
+            }
+            if let q = quote {
+                if char == q { quote = nil } else { value.append(char) }
+                cursor = text.index(after: cursor)
+                continue
+            }
+            if char == "'" || char == "\"" {
+                quote = char
+                cursor = text.index(after: cursor)
+                continue
+            }
+            if char.isWhitespace { break }
+            value.append(char)
+            cursor = text.index(after: cursor)
+        }
+        return (value, cursor)
+    }
+
+    /// 解析 timeout 时长：纯秒数（可为小数），支持 s/m/h/d 后缀，无上限。
+    nonisolated static func parseTimeoutDuration(_ raw: String) -> TimeInterval? {
+        var text = raw.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !text.isEmpty else { return nil }
+        var multiplier: Double = 1
+        if let last = text.last, last.isLetter {
+            switch last {
+            case "s": multiplier = 1
+            case "m": multiplier = 60
+            case "h": multiplier = 3600
+            case "d": multiplier = 86400
+            default: return nil
+            }
+            text.removeLast()
+        }
+        guard let value = Double(text), value.isFinite, value >= 0 else { return nil }
+        let result = value * multiplier
+        guard result.isFinite else { return nil }
+        return result >= 0 ? result : nil
+    }
+
+    /// 识别行首的 `timeout [OPTION] DURATION COMMAND [ARG]...`；非 timeout 行返回 nil。
+    nonisolated static func parseTimeoutInvocation(_ line: String) -> TimeoutInvocation? {
+        var cursor = line.startIndex
+        guard let first = scanToken(in: line, from: cursor), first.value.lowercased() == "timeout" else {
+            return nil
+        }
+        cursor = first.end
+        while let token = scanToken(in: line, from: cursor) {
+            cursor = token.end
+            let value = token.value
+            if value == "--help" || value == "-h" {
+                return TimeoutInvocation(timeout: nil, command: line, error: "help")
+            }
+            if value == "--" { continue }
+            if value.hasPrefix("-") && value != "-" {
+                switch value {
+                case "-s", "--signal", "-k", "--kill-after":
+                    guard scanToken(in: line, from: cursor) != nil else {
+                        return TimeoutInvocation(timeout: nil, command: line, error: "\(value) requires an argument")
+                    }
+                    cursor = scanToken(in: line, from: cursor)!.end
+                    continue
+                case "-v", "--verbose", "--preserve-status", "--foreground":
+                    continue
+                default:
+                    if value.hasPrefix("--signal=") || value.hasPrefix("--kill-after=") || value.hasPrefix("-s") || value.hasPrefix("-k") {
+                        continue
+                    }
+                    return TimeoutInvocation(timeout: nil, command: line, error: "invalid option '\(value)'")
+                }
+            }
+            guard let seconds = parseTimeoutDuration(value) else {
+                return TimeoutInvocation(timeout: nil, command: line, error: "invalid duration '\(value)'")
+            }
+            let remaining = line[cursor...].trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !remaining.isEmpty else {
+                return TimeoutInvocation(timeout: nil, command: line, error: "missing command")
+            }
+            return TimeoutInvocation(timeout: seconds > 0 ? seconds : nil, command: remaining, error: nil)
+        }
+        return TimeoutInvocation(timeout: nil, command: line, error: "missing duration and command")
+    }
+
+    nonisolated static func timeoutUsage() -> String {
+        L10n.pick(
+            zh: "用法：timeout [选项] <秒数> <命令> [参数...]\n  -s/--signal <信号>  超时发送的信号（兼容选项）\n  秒数支持小数与 s/m/h/d 后缀，不设上限；0 表示不超时。终端默认不设置 timeout。",
+            en: "Usage: timeout [OPTION] <seconds> COMMAND [ARG]...\n  -s/--signal SIGNAL  signal to send on timeout (compatible option)\n  Seconds accept decimals and s/m/h/d suffixes with no upper limit; 0 disables timeout. The terminal has no timeout by default.")
     }
 
     func run(_ raw: String, cwd override: String? = nil, timeout: TimeInterval? = nil) async -> String {
@@ -93,24 +195,38 @@ final class TerminalSession {
             }
         }
         defer { if override != nil { cwd = previous } }
-        let line = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !line.isEmpty else { return "" }
-        history.append(line)
-        let prefix = "\(prompt) $ \(line)\n"
+        let original = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !original.isEmpty else { return "" }
+        history.append(original)
+        let prefix = "\(prompt) $ \(original)\n"
         transcript += prefix
         busy = true
         defer { busy = false }
+        var line = original
+        var effectiveTimeout = Self.normalizedTimeout(timeout)
+        if let invocation = Self.parseTimeoutInvocation(original) {
+            if let error = invocation.error {
+                let output = error == "help"
+                    ? Self.timeoutUsage()
+                    : "timeout: \(error)\n" + Self.timeoutUsage()
+                transcript += output.hasSuffix("\n") ? output : output + "\n"
+                return output
+            }
+            line = invocation.command
+            if let lineTimeout = Self.normalizedTimeout(invocation.timeout) {
+                effectiveTimeout = effectiveTimeout.map { min($0, lineTimeout) } ?? lineTimeout
+            }
+        }
         rawLine = line
-        let limit = max(1, timeout ?? Self.commandTimeout(for: line))
         let output: String
         #if PEAKLLM_DEVELOPER
         if Self.shouldUseShell(line), AShellBridge.shared.isAvailable {
-            output = await AShellBridge.shared.run("dash -c " + Self.shellQuote(line), cwd: cwd, timeout: limit)
+            output = await AShellBridge.shared.run("dash -c " + Self.shellQuote(line), cwd: cwd, timeout: effectiveTimeout)
         } else {
-            output = await execute(line, timeout: limit)
+            output = await execute(line, timeout: effectiveTimeout)
         }
         #else
-        output = await execute(line, timeout: limit)
+        output = await execute(line, timeout: effectiveTimeout)
         #endif
         if !output.isEmpty {
             transcript += output.hasSuffix("\n") ? output : output + "\n"
@@ -148,7 +264,7 @@ final class TerminalSession {
     }
     #endif
 
-    private func execute(_ line: String, timeout: TimeInterval) async -> String {
+    private func execute(_ line: String, timeout: TimeInterval?) async -> String {
         var tokens = Self.tokenize(line)
         guard let command = tokens.first else { return "" }
         tokens.removeFirst()
@@ -187,7 +303,7 @@ final class TerminalSession {
         }
     }
 
-    private func executeCommand(_ command: String, _ args: [String], timeout: TimeInterval = 30) async throws -> String {
+    private func executeCommand(_ command: String, _ args: [String], timeout: TimeInterval? = nil) async throws -> String {
         if !Self.isDeveloper && Self.developerCommands.contains(command) {
             return L10n.t("\(command) 仅在 Developer 版终端提供")
         }
@@ -351,7 +467,7 @@ final class TerminalSession {
         case "which":
             return whichCommand(args)
         case "env", "printenv":
-            return await envCommand(command, args: args)
+            return await envCommand(command, args: args, timeout: timeout)
         case "ps":
             let filter = args.first { arg in
                 !arg.hasPrefix("-") && arg.lowercased() != "aux"
@@ -522,7 +638,7 @@ final class TerminalSession {
         return name.allSatisfy { $0 == "_" || $0.isLetter || $0.isNumber }
     }
 
-    private func envCommand(_ command: String, args: [String]) async -> String {
+    private func envCommand(_ command: String, args: [String], timeout: TimeInterval? = nil) async -> String {
         if command == "printenv" {
             let env = currentEnvironment()
             if args.isEmpty {
@@ -576,7 +692,7 @@ final class TerminalSession {
         if AShellBridge.shared.isAvailable {
             if ignore {
                 let line = "env -i " + remaining.map(Self.shellQuote).joined(separator: " ")
-                return await AShellBridge.shared.run(line, cwd: cwd, timeout: 30)
+                return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout)
             }
             var script: [String] = []
             for key in unset { script.append("unset \(key)") }
@@ -585,7 +701,7 @@ final class TerminalSession {
             }
             script.append("exec " + remaining.map(Self.shellQuote).joined(separator: " "))
             let line = "dash -c " + Self.shellQuote(script.joined(separator: "; "))
-            return await AShellBridge.shared.run(line, cwd: cwd, timeout: 30)
+            return await AShellBridge.shared.run(line, cwd: cwd, timeout: timeout)
         }
         #endif
         return L10n.pick(zh: "env: 仅 Developer 版支持运行子命令；直接运行 env 查看环境变量与命令目录（env --dirs）",
@@ -753,6 +869,7 @@ final class TerminalSession {
             sqlite3 <db> <sql>  nmap <host>  speedtest-cli  nc <host> <port>
             git <cmd>  mount  neofetch  termenv  ashell
             env [--dirs]  printenv [name...]  which [cmd...]
+            timeout [options] <seconds> <command...>  (default: no timeout)
             sbxhelp | sbx_status | sbx_ls | sbx_cat | sbx_write | sbx_rm
             sbx_containers | sbx_sysgroups | sbx_grant <path> | sbx_probe | sbx_remount
             """
@@ -767,7 +884,8 @@ final class TerminalSession {
                 chmod [-R] chown [-R] chgrp [-R] chflags [-R] mkdir [-p] rmdir [-p]
                 touch [-c] rm [-rf] cp [-R] mv [-f] ln [-sf] readlink truncate umask xattr mktemp install
                 which [cmd...]  ps  top  sh -c "cmd1; cmd2"  ls [-la] <path...>
-                env [--dirs] 查看全部命令目录（PATH / App 本体 / AppBundle 快捷链接）；which 查询命令路径
+                env --dirs lists all command directories (PATH / app bundle / AppBundle links); which resolves command paths
+                timeout [options] <seconds> <command>  no upper limit; default is no timeout
                 xxd / hexdump / base64 / sha256 / df (files.framework) / date / uname / whoami / neofetch
                 search/websearch <q> / fetch/curl <url> / skill <name>
                 a-Shell 2.4.0: sh/dash (bash/zsh compat entry) python3 pip3 perl vim clang wasm-ld
@@ -794,7 +912,8 @@ final class TerminalSession {
         pkg list|install|remove   apt update|install   dpkg -l| -s
         sqlite3 <db> <sql>  nmap <host>  speedtest-cli  nc <host> <port>
         git <cmd>  mount  neofetch  termenv  ashell
-        env [--dirs]  printenv [name...]  which [cmd...]
+        env [--dirs]  printenv [name...]  timeout [options] <seconds> <command...>
+        which [cmd...]  (终端默认不设置 timeout；timeout 秒数不设上限)
         sbxhelp | sbx_status | sbx_ls | sbx_cat | sbx_write | sbx_rm
         sbx_containers | sbx_sysgroups | sbx_grant <path> | sbx_probe | sbx_remount
         """

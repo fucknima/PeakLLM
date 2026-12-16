@@ -311,7 +311,8 @@ export BUNDLE_ID="com.yourcompany.peakllm"
 - 首次启动通过 `AShellBridge.materializeBundledPackages` 把 81 个预装包接入容器：大体积只读目录使用目录级符号链接（避免首次启动创建上万个叶子链接），`~/Library/usr` 保持可写目录布局，并将 `lib/clang/22` 动态指向当前安装 App 内的 LLVM 22 sysroot。
 - `clang` 的 WASM 编译支持 `wasm32-wasip1` 离线编译与运行；`wasm32-unknown-wasip1` 等资源目录已补齐 `libclang_rt.builtins.a`。
 - Developer SSH/SFTP 服务默认端口 `2222`（占用自动顺延），用户 `mobile` / `root` / `peakllm`，默认密码 `alpine`；SFTP 根目录为 App `Documents`。请在可信局域网使用并自行评估默认密码风险。
-- 内置终端与 SSH 共享 a-Shell 运行时读写锁；普通命令并发、`cd`/SSH 独占，输出采用 `poll` 非阻塞读取并支持超时终止。
+- 内置终端与 SSH 共享 a-Shell 运行时读写锁；普通命令并发、`cd`/SSH 独占，输出采用 `poll` 非阻塞读取。
+- 终端、SSH 与 Agent `terminal` 工具默认不设置 timeout；提供 `timeout [选项] <秒数> <命令> [参数...]` 命令（支持小数与 `s/m/h/d` 后缀，秒数不设上限，`0` 表示不超时）；`terminal` 工具的 `timeout` 参数按模型输入原样设置，不再限制为 5–300 秒；仅显式指定时才终止命令。
 - 终端命令 `help`、`--help`、usage 与错误提示在英文界面下提供完整英文版本（中文界面下显示中文）；覆盖 `help`、`bash/zsh`、`pkg`、`sshd`、`swift/swiftc`、`xcodebuild/xcrun/xcode-select`、`codesign/ldid/zsign`、`peakdebug`、`adb`、`ipsw`、`plistutil`、`r2/rabin2`、文件与逆向命令等。
 - 新增原生 `env` / `printenv` 命令（终端与 SSH 均可用）：`env` 输出环境变量与 `PEAKLLM_BIN_DIRS` 等命令目录变量，`env --dirs` 列出全部命令目录与条目数；文件管理器新增只读「App 本体」与「命令快捷」跳转；启动时在数据工作区自动建立 `Workspace/AppBundle/{bin,Library/bin,PkgSeed/Documents/bin,npm/bin,node_modules/.bin}` 指向当前 App 本体的快捷链接（App 更新后自动刷新）并生成 `README.txt` 说明，Agent 系统提示同步注入命令目录摘要。
 - 端侧 Swift 6.4.2 工具链、签名工具（`codesign`/`ldid`/`zsign`）、`xcodebuild` 端侧构建链与 `peakdebug` 调试命令的完整说明见源码各模块注释与 `--help` 输出。

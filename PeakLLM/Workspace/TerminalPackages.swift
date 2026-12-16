@@ -407,7 +407,7 @@ enum DeveloperTools {
                     cwd: String,
                     workspace: WorkspaceManager,
                     rawLine: String = "",
-                    timeout: TimeInterval = 30) async -> String? {
+                    timeout: TimeInterval? = nil) async -> String? {
         ensurePrefix()
         switch command {
         case "pkg", "pkg-ashell", "apkg":
@@ -482,7 +482,7 @@ enum DeveloperTools {
             if lower.contains("-s") {
                 return L10n.pick(zh: "nginx: 没有由 PeakLLM 启动的 nginx 进程可控制；python3 -m http.server 在后台线程运行，退出 App 后自动停止。", en: "nginx: no nginx process started by PeakLLM to control; python3 -m http.server runs in a background thread and stops when the App exits.")
             }
-            return L10n.pick(zh: "nginx: a-Shell 2.4.0 未内置 nginx 二进制。可用 a-Shell Python 启动静态服务器：python3 -m http.server 8080（默认当前目录，前台运行；120 秒后终端会提示超时但后台线程继续服务，直到退出 App）", en: "nginx: a-Shell 2.4.0 does not bundle an nginx binary. Use a-Shell Python to start a static server: python3 -m http.server 8080 (serves the current directory in the foreground; the terminal reports a timeout after 120 seconds but the background thread keeps serving until the App exits)")
+            return L10n.pick(zh: "nginx: a-Shell 2.4.0 未内置 nginx 二进制。可用 a-Shell Python 启动静态服务器：python3 -m http.server 8080（默认当前目录，前台运行直到退出；终端默认不设超时，如需限制可加 timeout 命令）", en: "nginx: a-Shell 2.4.0 does not bundle an nginx binary. Use a-Shell Python to start a static server: python3 -m http.server 8080 (serves the current directory in the foreground until exited; the terminal has no timeout by default — prefix with `timeout <seconds>` if you want a limit)")
         case "git":
             return await git(args, cwd: cwd)
         case "curl":
@@ -521,7 +521,7 @@ enum DeveloperTools {
         case "debugserver", "lldb":
             return debugCompat(command: command, args: args)
         case "watch":
-            return L10n.pick(zh: "watch: 行式终端不支持全屏刷新；可用 `while true; do <cmd>; sleep 2; done`（注意设置超时或按停止）。", en: "watch: line-oriented terminals do not support full-screen refresh; use `while true; do <cmd>; sleep 2; done` instead (set a timeout or press stop).")
+            return L10n.pick(zh: "watch: 行式终端不支持全屏刷新；可用 `while true; do <cmd>; sleep 2; done`（终端默认不设超时，可加 timeout 限制运行时间）。", en: "watch: line-oriented terminals do not support full-screen refresh; use `while true; do <cmd>; sleep 2; done` instead (no timeout by default; prefix with `timeout <seconds>` to limit it).")
         case "peakdebug", "peakdbg", "iosdebug":
             return await deviceDebugCLI(args: args, cwd: cwd, timeout: timeout)
         case "xcrun":
@@ -552,7 +552,7 @@ enum DeveloperTools {
                                args: [String],
                                cwd: String,
                                workspace: WorkspaceManager?,
-                               timeout: TimeInterval) async -> String {
+                               timeout: TimeInterval? = nil) async -> String {
         if args.contains("--version") || args.contains("-version") || args.first == "-V" {
             return ShellCompat.versionLine(for: shell)
         }

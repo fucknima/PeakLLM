@@ -137,7 +137,7 @@ extension DeveloperTools {
         "perl", "clang", "clang++", "cc", "c++", "ld", "llvm-ar", "wasm-ld", "wasmkit", "ffmpeg",
         "ffprobe", "node", "lua", "jq", "gix", "lg2", "tar", "gzip", "gunzip", "zcat", "grep", "egrep",
         "fgrep", "sed", "sort", "uniq", "head", "tail", "wc", "tr", "cut", "tee", "find", "stat", "du",
-        "tree", "basename", "dirname", "env", "printenv", "sleep", "uptime", "xargs", "true", "false",
+        "tree", "basename", "dirname", "env", "printenv", "timeout", "sleep", "uptime", "xargs", "true", "false",
         "bc", "dc", "cal", "col", "expand", "unexpand", "fold", "join", "paste", "split", "pr", "units",
         "hexdump", "watch", "wasm", "docker", "fzf", "fd", "rg", "make", "cmake", "rsync", "openrsync"
     ]
@@ -196,7 +196,7 @@ extension DeveloperTools {
         return lines.joined(separator: "\n")
     }
 
-    static func deviceDebugCLI(args: [String], cwd: String, timeout: TimeInterval) async -> String {
+    static func deviceDebugCLI(args: [String], cwd: String, timeout: TimeInterval? = nil) async -> String {
         guard let sub = args.first?.lowercased() else { return peakDebugHelp }
         let rest = Array(args.dropFirst())
         switch sub {
@@ -256,7 +256,7 @@ extension DeveloperTools {
         }
     }
 
-    static func xcrunCompat(args: [String], cwd: String, timeout: TimeInterval) async -> String {
+    static func xcrunCompat(args: [String], cwd: String, timeout: TimeInterval? = nil) async -> String {
         if args.isEmpty || args.contains("--help") || args.contains("-h") {
             return peakXcrunHelp
         }

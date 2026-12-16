@@ -1005,8 +1005,8 @@ final class WorkspaceAgent {
         case "terminal":
             guard let terminal else { return "终端未初始化" }
             guard let command = call.command, !command.isEmpty else { return "缺少 command" }
-            let limit = call.timeoutSeconds.map { min(max($0, 3), 300) } ?? TerminalSession.commandTimeout(for: command)
-            let output = await terminal.run(command, cwd: call.cwd, timeout: limit)
+            // 终端默认不设置 timeout；timeout 参数按模型输入原样使用，不设上下限。
+            let output = await terminal.run(command, cwd: call.cwd, timeout: call.timeoutSeconds)
             return String(output.prefix(12_000))
 
         case "search":
@@ -2254,11 +2254,11 @@ final class WorkspaceAgent {
             // terminal not granted
         } else {
             specs.append(CloudToolSpec(name: "terminal",
-                                       description: "在进程内执行终端命令（shell 的底层实现）。命令会在超时后自动终止并返回已有输出与超时提示；普通命令默认 20 秒，编译/联网/包管理等默认 75 秒，可用 timeout 指定 3–300 秒",
+                                       description: "在进程内执行终端命令（shell 的底层实现）。终端默认不设置超时；可选 timeout 参数按模型输入设置秒数（不限制范围，可为小数/任意大），也可在命令中使用 `timeout [选项] <秒数> <命令>`；超时会终止命令并返回已有输出与提示",
                                        parameters: ["type": "object",
                                                     "properties": ["command": str("命令"),
                                                                    "cwd": str("工作目录"),
-                                                                   "timeout": num("超时秒数（可选，3–300；默认按命令类型 20 或 75 秒）")],
+                                                                   "timeout": num("超时秒数（可选；默认不超时；不设上限，按模型输入决定）")],
                                                     "required": ["command"]]))
         }
         if webEnabled {
@@ -2485,7 +2485,7 @@ final class WorkspaceAgent {
         - 本机 iOS 调试可用 ios_debug 工具（action=status/vpn/doctor/devices/info/apps/launch/install/uninstall/lsapp/pull/push/profile）或在终端运行 xcrun devicectl / peakdebug 命令；需 Developer 版并已完成本机配对 + 回环 VPN。
         - 需要确认有哪些命令可用时，可先 list/terminal 查看上面的 AppBundle 快捷链接目录（bin、Library/bin 等），或运行 `env --dirs`；确认某个命令是否存在/路径可用 which 工具（command 或 commands）或终端 `which <cmd>`；不要反复猜测工具是否可用。
         - 如果任务生成/修改/导出交付文件，final 回答末尾添加「交付文件」小节，每条写成 `- 文件名：一句说明`；应用会自动在回答下方渲染带打开方式按钮的文件卡片。不要把临时脚本、中间文件列进交付文件。
-        - terminal 命令会在超时后自动终止并返回已有输出与超时提示（普通命令默认 20 秒，编译/联网/包管理等默认 75 秒；可用 timeout 参数指定 3–300 秒）；不要运行交互式或前台常驻命令（vim、top、交互式 python/perl、前台 http.server 等），需要后台服务请用短命令或加 timeout。
+        - terminal 终端默认不设置 timeout；需要限制运行时间时，可设置 terminal 工具的 timeout 参数（秒数不设上限，按需要填写）或在命令前加 `timeout [选项] <秒数> <命令>`（例如 `timeout 600 make`，0 表示不超时）；不要运行交互式或前台常驻命令（vim、top、交互式 python/perl、前台 http.server 等），运行长任务前请自行评估是否需要设置 timeout。
         - 一次只做一个工具调用；拿到结果后再决定下一步。
         - 只输出 JSON 工具调用；禁止输出 DSML、XML、函数标签（例如 <||DSML||...>）。
         - `shell` 与 `terminal` 等价；模型习惯用哪个都可以。
@@ -2710,11 +2710,12 @@ final class WorkspaceAgent {
         }
         var seconds: Int? { Self.int(args["seconds"] ?? args["duration"]) }
         var timeoutSeconds: TimeInterval? {
-            if let value = args["timeout"] as? Double { return value }
-            if let value = args["timeout"] as? NSNumber { return value.doubleValue }
-            if let value = args["timeout"] as? Int { return TimeInterval(value) }
-            if let value = args["timeout"] as? String { return TimeInterval(value) }
-            if let value = args["timeout_seconds"] as? NSNumber { return value.doubleValue }
+            if let value = args["timeout"] as? Double { return value.isFinite && value > 0 ? value : nil }
+            if let value = args["timeout"] as? NSNumber { let d = value.doubleValue; return d.isFinite && d > 0 ? d : nil }
+            if let value = args["timeout"] as? Int { return value > 0 ? TimeInterval(value) : nil }
+            if let value = args["timeout"] as? String { return TerminalSession.parseTimeoutDuration(value) }
+            if let value = args["timeout_seconds"] as? NSNumber { let d = value.doubleValue; return d.isFinite && d > 0 ? d : nil }
+            if let value = args["timeout_seconds"] as? String { return TerminalSession.parseTimeoutDuration(value) }
             return nil
         }
         var pid: Int32? {

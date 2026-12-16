@@ -506,9 +506,9 @@ final class AShellBridge {
     /// 执行一条命令并收集 stdout/stderr；cwd 是 PeakLLM 当前终端目录。
     /// - 使用读写锁：普通命令共享读锁，最多 28 个 dash/sh/python/编译等命令同时运行；
     ///   内置 SSH 或包含 cd/pushd/popd 的命令使用写锁独占，避免进程级 cwd 互相干扰。
-    /// - 以 poll + 非阻塞 read 读取输出，超时（默认 30 秒）会调用 ios_kill 终止命令（已修复 dash 主线程取消）
-    ///   并返回已有输出与超时提示，不会遗留 dash 槽位导致后续命令报“无法启动”。
-    func run(_ command: String, cwd: String, timeout: TimeInterval = 30,
+    /// - 以 poll + 非阻塞 read 读取输出；默认不设置超时（timeout 为 nil 或 <= 0 表示无限等待），
+    ///   仅在显式指定 timeout 时调用 ios_kill 终止命令并返回已有输出与超时提示。
+    func run(_ command: String, cwd: String, timeout: TimeInterval? = nil,
              exclusive: Bool = false, wasmClangDisabled: Bool = false) async -> String {
         _ = isAvailable
         guard initialized, let popenFn else {
@@ -523,7 +523,10 @@ final class AShellBridge {
         let popen = popenFn
         let status = statusFn
         let kill = killFn
-        let limit = max(1, timeout)
+        let limit: TimeInterval? = {
+            guard let timeout, timeout.isFinite, timeout > 0 else { return nil }
+            return timeout
+        }()
         let byteCap = 4_000_000
 
         let exclusiveCwd = exclusive || AShellCoordinator.shared.needsExclusiveCwd(command: trimmed)
@@ -580,7 +583,7 @@ final class AShellBridge {
                 }
 
                 let started = Date()
-                let deadline = started.addingTimeInterval(limit)
+                let deadline: Date? = limit.map { started.addingTimeInterval($0) }
                 var data = Data()
                 var buffer = [UInt8](repeating: 0, count: 8192)
                 var eof = false
@@ -635,12 +638,15 @@ final class AShellBridge {
                         break
                     }
                     let now = Date()
-                    if now >= deadline {
+                    if let deadline, now >= deadline {
                         timedOut = true
                         killCommand()
                         break
                     }
-                    let wait = min(0.08, max(0.005, deadline.timeIntervalSince(now)))
+                    var wait: TimeInterval = 0.08
+                    if let deadline {
+                        wait = min(0.08, max(0.005, deadline.timeIntervalSince(now)))
+                    }
                     var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
                     let ready = poll(&pfd, 1, Int32(max(1, wait * 1000)))
                     if ready > 0 {
@@ -684,9 +690,14 @@ final class AShellBridge {
                     text += "⚠️ 输出超过 4 MB，已终止命令：\(trimmed)\n"
                 } else if timedOut {
                     if !text.isEmpty, !text.hasSuffix("\n") { text += "\n" }
-                    let seconds = String(format: "%.0f", limit)
-                    text += "⏱ 命令执行超时（\(seconds) 秒），已终止：\(trimmed)\n"
-                    text += "提示：长时间任务可在 terminal 工具中设置 timeout 参数（3–300 秒）；不要运行交互式/前台常驻命令（vim、top、交互式 python、前台 http.server 等）。"
+                    let seconds = String(format: "%.0f", limit ?? 0)
+                    if L10n.isEnglish {
+                        text += "⏱ Command timed out after \(seconds)s and was terminated: \(trimmed)\n"
+                        text += "Tip: terminal has no timeout by default; set the terminal tool `timeout` parameter or prefix the command with `timeout <seconds> <command>` (any positive seconds)."
+                    } else {
+                        text += "⏱ 命令执行超时（\(seconds) 秒），已终止：\(trimmed)\n"
+                        text += "提示：终端默认不设置超时；可用 terminal 工具的 timeout 参数，或在命令前加 `timeout <秒数> <命令>`（秒数不限）。"
+                    }
                 } else if text.isEmpty && code != 0 {
                     text = "命令返回状态 \(code)"
                 }
