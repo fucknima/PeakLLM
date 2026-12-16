@@ -1,4 +1,5 @@
 import Foundation
+import Darwin
 import llama
 import os
 
@@ -398,6 +399,54 @@ final class LlamaEngine: @unchecked Sendable {
 
     func cancelLoad() {
         setLoadCancelled(true)
+    }
+
+    // MARK: - Chat template
+
+    /// 使用 GGUF 内置 chat_template 格式化对话（由 llama.cpp 的 llama_chat_apply_template 解析）。
+    /// 对非 Qwen 家族模型优先尝试该模板，失败时 AppState 会回退到本地家族模板。
+    func formatChat(messages: [ChatMessage], system: String, imageCount: Int = 0) -> String? {
+        guard let template = info?.chatTemplate, !template.isEmpty else { return nil }
+        let sys = system.trimmingCharacters(in: .whitespacesAndNewlines)
+        let lastUserIndex = messages.lastIndex(where: { $0.role == .user })
+        var prepared: [(role: String, content: String)] = []
+        if !sys.isEmpty { prepared.append(("system", sys)) }
+        for (index, message) in messages.enumerated() where message.role != .system {
+            var text = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if index == lastUserIndex, imageCount > 0 {
+                let markers = String(repeating: "<__media__>\n", count: imageCount)
+                if text.isEmpty { text = "请描述这张图片。" }
+                text = markers + text
+            }
+            guard !text.isEmpty else { continue }
+            prepared.append((message.role == .assistant ? "assistant" : "user", text))
+        }
+        guard !prepared.isEmpty else { return nil }
+        var cRoles: [UnsafeMutablePointer<CChar>?] = []
+        var cContents: [UnsafeMutablePointer<CChar>?] = []
+        defer {
+            for p in cRoles { if let p { free(p) } }
+            for p in cContents { if let p { free(p) } }
+        }
+        var cMessages: [llama_chat_message] = []
+        for item in prepared {
+            guard let role = strdup(item.role), let content = strdup(item.content) else { continue }
+            cRoles.append(role)
+            cContents.append(content)
+            cMessages.append(llama_chat_message(role: UnsafePointer(role), content: UnsafePointer(content)))
+        }
+        guard !cMessages.isEmpty else { return nil }
+        let needed = template.withCString { tmpl in
+            llama_chat_apply_template(tmpl, cMessages, cMessages.count, true, nil, 0)
+        }
+        guard needed > 0 else { return nil }
+        var buffer = [CChar](repeating: 0, count: Int(needed) + 1)
+        let written = template.withCString { tmpl in
+            llama_chat_apply_template(tmpl, cMessages, cMessages.count, true, &buffer, Int32(buffer.count))
+        }
+        guard written > 0 else { return nil }
+        let count = min(Int(written), buffer.count)
+        return String(decoding: buffer.prefix(count).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 
     // MARK: - Generation

@@ -35,7 +35,7 @@ PeakLLM is a fully offline, privacy-first LLM application and developer workspac
 
 ## Highlights
 
-- **Local inference**: Qwen3.5 / Qwen3 ChatML, streaming generation, thinking-block folding, vision (`mmproj`) and file Q&A, GGUF downloads with resumable background transfers.
+- **Local inference**: 60+ deployable GGUF models grouped by model family (Qwen3.5 / Qwen3 / Qwen2.5, GLM-4 / GLM-Z1 / GLM-4.6V, Gemma 4 / Gemma 3, Llama 3.x, DeepSeek R1 distills, Mistral, Phi-4, MiniCPM, SmolLM, LFM2.5, OLMo 2, Falcon3, TinyLlama and more), with streaming generation, thinking-block folding, vision (`mmproj`) and file Q&A, GGUF downloads with resumable background transfers.
 - **Cloud models**: DeepSeek, OpenAI, Anthropic Claude, Gemini, Qwen/DashScope, OpenRouter, Groq, Mistral, xAI, Together, Fireworks, Cerebras, DeepInfra, Moonshot/Kimi, Z.AI and custom OpenAI-compatible/Anthropic/Gemini endpoints. API keys live only in the iOS Keychain.
 - **Agent workspace**: permission-aware file tools, terminal, web search/fetch, sub-agents, skills, context injection, persistent TODO lists, and detailed tool-step reporting.
 - **Four workspace tiers**: App read-only, App read-write, sandbox-escape read-only, sandbox-escape read-write (using public iOS sandbox-escape research: Hotd0g and worse_query).
@@ -69,7 +69,7 @@ PeakLLM/
 ## Feature Overview
 
 ### Local & Cloud Models
-- Local: Qwen3.5 0.8B / 4B / 9B and other GGUF families; dynamic RAM-aware recommendations; 9B capped to 8K context for safe memory headroom.
+- Local: 60+ verified ModelScope GGUF models across 13 model families — Qwen, GLM, Gemma, Llama, DeepSeek, Mistral, Phi, MiniCPM, SmolLM, LFM, OLMo, Falcon, TinyLlama — filterable by capability and grouped by model family; dynamic RAM-aware recommendations; 9B capped to 8K context for safe memory headroom. Native GGUF chat templates are applied per model family (with family-specific fallbacks).
 - Sampling: temperature, Top-P/K, Min-P, repeat penalty, and local **max output tokens up to 1,000,000** (effective generation is still bounded by the model context window). Cloud requests do not impose a fixed output cap and follow each provider's protocol.
 - Cloud: streaming + non-streaming, provider-specific reasoning levels, vision inputs, cost estimation from the bundled models.dev catalog, retries with exponential backoff + jitter.
 - Inputs: PhotosPicker images (resized JPEG → mtmd), PDF text extraction, text/code/JSON/Markdown files.
@@ -224,7 +224,7 @@ This public snapshot has been sanitized:
 
 ## 核心特性
 
-- **本地推理**：Qwen3.5 / Qwen3 ChatML 模板，流式输出、思考块折叠、视觉 `mmproj` 输入、文件问答；ModelScope GGUF 下载、断点续传、暂停/继续/取消与大小校验。
+- **本地推理**：60+ 个已验证可部署的 ModelScope GGUF 模型，按模型家族分类（Qwen、GLM、Gemma、Llama、DeepSeek、Mistral、Phi、MiniCPM、SmolLM、LFM、OLMo、Falcon、TinyLlama 等 13 个家族），支持按能力筛选与家族分组；流式输出、思考块折叠、视觉 `mmproj` 输入、文件问答；GGUF 断点续传、暂停/继续/取消与大小校验；按模型家族自动应用 GGUF 内置 chat template（带家族回退模板）。
 - **云端模型**：支持 DeepSeek、OpenAI、Claude、Gemini、Qwen/DashScope、OpenRouter、Groq、Mistral、xAI、Together、Fireworks、Cerebras、DeepInfra、Moonshot/Kimi、Z.AI 以及自定义 OpenAI 兼容/Anthropic/Gemini 端点；API Key 仅保存在系统 Keychain 中。云端请求不设固定输出上限。
 - **本地采样设置**：温度、Top-P/K、Min-P、重复惩罚；本地最大输出滑块上限为 **1,000,000 tokens**（实际生成长度仍受模型上下文窗口约束）。
 - **Agent 工作区**：权限感知的文件工具、终端、联网搜索/抓取、子智能体、Skills、长期上下文注入、持久化 TODO、工具调用步骤展示；工具循环不设硬轮数上限，可随时停止。
@@ -314,7 +314,7 @@ export BUNDLE_ID="com.yourcompany.peakllm"
 
 ## 使用说明与启动参数
 
-- **本地模型**：放入 `Documents/Models` 或通过模型库下载；iPhone 18 Pro Max 进程内存上限约 6.9–7.0GB，12GB 设备推荐最大使用 Qwen3.5-9B IQ4_XS。
+- **本地模型**：放入 `Documents/Models` 或通过模型库下载；内置 60+ 个 GGUF 模型（含 GLM-4-9B-0414、GLM-Z1-9B、GLM-4.6V Flash、Gemma 4 E2B/E4B/12B、Qwen3.5 2B/4B/9B、MiniCPM4.1-8B、MiniCPM-V 4.7 1B、LFM2.5、SmolLM、OLMo 2、Falcon3 等），按模型家族分类展示。iPhone 18 Pro Max 进程内存上限约 6.9–7.0GB，12GB 设备推荐最大使用 Qwen3.5-9B / GLM-4-9B IQ4_XS。
 - **云端 API**：在模型页填写服务商 API Key（保存在 Keychain），不会写入源码或随安装包分发。
 - **外观与语言**：设置中可切换自动/白底/黑底；语言跟随系统或 App 语言设置。可使用 `--lang en` 启动参数在中文系统上强制英文界面（调试/测试用）。
 - **启动参数**：保留若干自动化/自测入口（`--selftest`、`--tool-test`、`--workspace-probe`、`--ashell-test`、`--pkg-test`、`--cloud-test`、`--pip-pair-test` 等），普通使用无需关心。

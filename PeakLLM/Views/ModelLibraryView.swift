@@ -9,6 +9,7 @@ struct ModelLibraryView: View {
     @State private var cloudExpanded = true
     @State private var showKey = false
     @State private var filter = "全部"
+    @State private var familyFilter = "全部"
     @State private var showAllModels = false
     @FocusState private var cloudKeyFocused: Bool
 
@@ -422,7 +423,7 @@ struct ModelLibraryView: View {
                 Spacer()
                 FitBadge(model: recommended)
             }
-            Text(L10n.t(recommended.summary))
+            Text(recommended.localizedSummary)
                 .font(.system(size: 11))
                 .foregroundStyle(Theme.textSecondary)
                 .lineSpacing(2)
@@ -471,7 +472,7 @@ struct ModelLibraryView: View {
 
     private var modelSections: some View {
         let all = app.models.filter { !$0.id.hasPrefix("import-") }
-        let filtered: [LocalModel] = {
+        let capabilityFiltered: [LocalModel] = {
             switch filter {
             case "轻量": return all.filter { $0.estimatedLoadedGB <= 4.2 || $0.paramsB <= 4 }
             case "视觉": return all.filter { $0.capabilities.contains("视觉") }
@@ -481,9 +482,17 @@ struct ModelLibraryView: View {
             default: return all
             }
         }()
-        let shown = showAllModels ? filtered : Array(filtered.prefix(7))
+        let preferred = ["GLM", "Qwen", "Gemma", "Llama", "DeepSeek", "Mistral", "Phi", "MiniCPM", "SmolLM", "LFM", "OLMo", "Falcon", "TinyLlama"]
+        let present = Array(Set(all.map(\.family)))
+        let families = preferred.filter { present.contains($0) } + present.filter { !preferred.contains($0) }.sorted()
+        let familyCounts = Dictionary(grouping: capabilityFiltered, by: \.family).mapValues(\.count)
+        let filtered = familyFilter == "全部" ? capabilityFiltered : capabilityFiltered.filter { $0.family == familyFilter }
+        let grouped = Dictionary(grouping: filtered, by: \.family)
+        let activeFamilies = families.filter { grouped[$0] != nil }
+        let perFamily = (familyFilter == "全部" && !showAllModels) ? 2 : Int.max
+        let visibleCount = activeFamilies.reduce(0) { $0 + min(grouped[$1]?.count ?? 0, perFamily) }
         return VStack(alignment: .leading, spacing: 12) {
-            SectionHeader(title: "本地模型", subtitle: "\(all.count) 个 · 按 RAM 标注适配度")
+            SectionHeader(title: "本地模型", subtitle: L10n.pick(zh: "\(all.count) 个 · 按 RAM 标注适配度", en: "\(all.count) models · RAM fit labeled"))
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 6) {
                     ForEach(["全部", "轻量", "视觉", "代码", "推理", "中文"], id: \.self) { item in
@@ -502,14 +511,85 @@ struct ModelLibraryView: View {
                     }
                 }
             }
-            ForEach(shown) { model in
-                ModelRow(model: model)
+            HStack(spacing: 6) {
+                Image(systemName: "square.grid.2x2")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Theme.textTertiary)
+                Text(L10n.pick(zh: "模型分类", en: "Model family"))
+                    .font(.system(size: 9, weight: .medium))
+                    .foregroundStyle(Theme.textTertiary)
             }
-            if filtered.count > 7 {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    Button {
+                        familyFilter = "全部"
+                    } label: {
+                        Text(L10n.t("全部") + " \(all.count)")
+                            .font(.system(size: 10, weight: .medium))
+                            .foregroundStyle(familyFilter == "全部" ? Theme.cyan : Theme.textSecondary)
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 6)
+                            .background(Capsule().fill(familyFilter == "全部" ? Theme.cyan.opacity(0.14) : Theme.dynamicWhite(0.035)))
+                            .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    ForEach(families, id: \.self) { family in
+                        Button {
+                            familyFilter = family
+                        } label: {
+                            Text("\(family) \(familyCounts[family] ?? 0)")
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(familyFilter == family ? Theme.cyan : Theme.textSecondary)
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 6)
+                                .background(Capsule().fill(familyFilter == family ? Theme.cyan.opacity(0.14) : Theme.dynamicWhite(0.035)))
+                                .overlay(Capsule().stroke(Theme.hairline, lineWidth: 1))
+                        }
+                        .buttonStyle(.plain)
+                    }
+                }
+            }
+            if filtered.isEmpty {
+                Text(L10n.pick(zh: "当前筛选条件下没有可用模型", en: "No models match the current filters"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(Theme.textTertiary)
+                    .padding(.vertical, 14)
+                    .frame(maxWidth: .infinity)
+            }
+            ForEach(activeFamilies, id: \.self) { family in
+                let models = grouped[family] ?? []
+                let shownModels = perFamily == Int.max ? models : Array(models.prefix(perFamily))
+                HStack(spacing: 6) {
+                    Text(family)
+                        .font(.system(size: 11, weight: .bold, design: .rounded))
+                        .foregroundStyle(Theme.cyan)
+                    Text(L10n.pick(zh: "\(models.count) 个模型", en: "\(models.count) models"))
+                        .font(.system(size: 9, design: .monospaced))
+                        .foregroundStyle(Theme.textTertiary)
+                    Spacer()
+                }
+                .padding(.top, 4)
+                ForEach(shownModels) { model in
+                    ModelRow(model: model)
+                }
+            }
+            if visibleCount < filtered.count {
                 Button {
-                    withAnimation(.easeInOut(duration: 0.2)) { showAllModels.toggle() }
+                    withAnimation(.easeInOut(duration: 0.2)) { showAllModels = true }
                 } label: {
-                    Text(L10n.t(showAllModels ? "收起" : "显示全部 \(filtered.count) 个模型"))
+                    Text(L10n.pick(zh: "显示全部 \(filtered.count) 个模型", en: "Show all \(filtered.count) models"))
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(Theme.mint)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 10)
+                        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.dynamicWhite(0.035)))
+                }
+                .buttonStyle(.plain)
+            } else if showAllModels && filtered.count > 4 {
+                Button {
+                    withAnimation(.easeInOut(duration: 0.2)) { showAllModels = false }
+                } label: {
+                    Text(L10n.t("收起"))
                         .font(.system(size: 11, weight: .medium))
                         .foregroundStyle(Theme.mint)
                         .frame(maxWidth: .infinity)
@@ -521,7 +601,7 @@ struct ModelLibraryView: View {
 
             let imported = app.models.filter { $0.id.hasPrefix("import-") }
             if !imported.isEmpty {
-                SectionHeader(title: "已导入", subtitle: "\(imported.count) 个")
+                SectionHeader(title: "已导入", subtitle: L10n.pick(zh: "\(imported.count) 个", en: "\(imported.count)"))
                 ForEach(imported) { model in
                     ModelRow(model: model)
                 }
@@ -645,7 +725,7 @@ private struct ModelRow: View {
                             .foregroundStyle(Theme.textPrimary)
                             .lineLimit(1)
                         if !model.badge.isEmpty {
-                            Text(L10n.t(model.badge))
+                            Text(model.localizedBadge)
                                 .font(.system(size: 9, weight: .bold))
                                 .foregroundStyle(model.badge == "推荐" ? Color.black.opacity(0.85) : Theme.mint)
                                 .padding(.horizontal, 6)
@@ -670,7 +750,7 @@ private struct ModelRow: View {
                 FitBadge(model: model)
             }
 
-            Text(L10n.t(model.summary))
+            Text(model.localizedSummary)
                 .font(.system(size: 11.5))
                 .foregroundStyle(Theme.textSecondary)
                 .lineSpacing(2.5)

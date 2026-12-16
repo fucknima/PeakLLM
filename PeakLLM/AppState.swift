@@ -1540,7 +1540,7 @@ final class AppState {
         guard phase == .ready else {
             throw LlamaError.loadFailed(errorMessage ?? "模型未就绪")
         }
-        let prompt = ChatTemplate.qwen(messages: messages, system: system, thinking: false)
+        let prompt = localPrompt(for: model, messages: messages, system: system, thinking: false, imageCount: 0)
         let config = LlamaGenerationConfig(maxTokens: maxTokens,
                                            temperature: 0.2,
                                            topP: 0.8,
@@ -1676,6 +1676,24 @@ final class AppState {
         banner = "已复制"
     }
 
+    /// 按模型家族选择提示词模板：Qwen 使用已验证的 ChatML/<think> 构造；其他家族优先
+    /// 使用 GGUF 内置 chat_template（llama_chat_apply_template），失败时使用家族回退模板。
+    private func localPrompt(for model: LocalModel,
+                             messages: [ChatMessage],
+                             system: String,
+                             thinking: Bool,
+                             imageCount: Int) -> String {
+        if model.family == "Qwen" {
+            return ChatTemplate.qwen(messages: messages, system: system,
+                                     thinking: thinking, imageCount: imageCount)
+        }
+        if let formatted = engine.formatChat(messages: messages, system: system, imageCount: imageCount) {
+            return formatted
+        }
+        return ChatTemplate.fallback(family: model.family, messages: messages, system: system,
+                                     thinking: thinking, imageCount: imageCount)
+    }
+
     private func generateLocal() {
         guard !isGenerating else { return }
         guard let model = loadedModel, loadedModelID == model.id, phase == .ready else {
@@ -1719,10 +1737,11 @@ final class AppState {
         if settings.skillsInChat {
             system += skills.systemPromptFragment()
         }
-        let prompt = ChatTemplate.qwen(messages: history,
-                                       system: system,
-                                       thinking: settings.thinking,
-                                       imageCount: image == nil ? 0 : 1)
+        let prompt = localPrompt(for: model,
+                                 messages: history,
+                                 system: system,
+                                 thinking: settings.thinking,
+                                 imageCount: image == nil ? 0 : 1)
         messages.append(.assistantStreaming())
         let index = messages.count - 1
         streamRaw = ""
