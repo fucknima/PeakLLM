@@ -2103,7 +2103,14 @@
 "重置" = "Reset";
 "应用" = "Apply";
 "在 Finder 中显示" = "Reveal in Finder";
-\n\n/* Chat output redesign & tools */\n"工具调用中…" = "Running tools…";\n"使用了 " = "Used ";\n" 个工具" = " tools";\n"思考过程" = "Reasoning";\n"思考中…" = "Thinking…";\n"工具调用" = "Tool Calls";\n"使用了 \(n) 个工具" = "Used \(n) tools";\n
+/* Chat output redesign & tools */
+"工具调用中…" = "Running tools…";
+"使用了 " = "Used ";
+" 个工具" = " tools";
+"思考过程" = "Reasoning";
+"思考中…" = "Thinking…";
+"工具调用" = "Tool Calls";
+"使用了 \(n) 个工具" = "Used \(n) tools";
 
 /* Steps cap */
 "仅显示最近 300 步（共 " = "Showing last 300 steps (of ";
