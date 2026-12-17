@@ -18,6 +18,12 @@ jobs:
       - name: Install XcodeGen
         run: brew install xcodegen
 
+      - name: Prepare XCFramework path
+        run: |
+          # project.yml links ../Frameworks/build-apple/llama.xcframework; expose the in-repo Frameworks at that path.
+          ln -sfn "$GITHUB_WORKSPACE/Frameworks" "$GITHUB_WORKSPACE/../Frameworks"
+          ls -la "$GITHUB_WORKSPACE/../Frameworks/build-apple/llama.xcframework"
+
       - name: Generate Xcode project
         run: xcodegen generate
 
