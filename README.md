@@ -36,7 +36,7 @@ PeakLLM is a fully offline, privacy-first LLM application and developer workspac
 ## Highlights
 
 - **Local inference**: 60+ deployable GGUF models grouped by model family (Qwen3.5 / Qwen3 / Qwen2.5, GLM-4 / GLM-Z1 / GLM-4.6V, Gemma 4 / Gemma 3, Llama 3.x, DeepSeek R1 distills, Mistral, Phi-4, MiniCPM, SmolLM, LFM2.5, OLMo 2, Falcon3, TinyLlama and more), with streaming generation, thinking-block folding, vision (`mmproj`) and file Q&A, GGUF downloads with resumable background transfers.
-- **Cloud models**: DeepSeek, OpenAI, Anthropic Claude, Gemini, Qwen/DashScope, OpenRouter, Groq, Mistral, xAI, Together, Fireworks, Cerebras, DeepInfra, Moonshot/Kimi, Z.AI and custom OpenAI-compatible/Anthropic/Gemini endpoints. API keys live only in the iOS Keychain.
+- **Cloud models**: DeepSeek, OpenAI, Anthropic Claude, Gemini, Qwen/DashScope, OpenRouter, OpenCode Go, Groq, Mistral, xAI, Together, Fireworks, Cerebras, DeepInfra, Moonshot/Kimi, Z.AI and custom OpenAI-compatible/Anthropic/Gemini endpoints. API keys live only in the iOS Keychain.
 - **Agent workspace**: permission-aware file tools, terminal, web search/fetch, sub-agents, skills, context injection, persistent TODO lists, and detailed tool-step reporting.
 - **Four workspace tiers**: App read-only, App read-write, sandbox-escape read-only, sandbox-escape read-write (using public iOS sandbox-escape research: Hotd0g and worse_query).
 - **Built-in viewers**: text, Quick Look, media player, hex editor, plist editor (XML/binary), image viewer, SQLite3 editor, WebKit viewer, ZIP browser.
@@ -177,6 +177,7 @@ xcrun --help                   # full English help in English UI mode
 
 - **Models**: place GGUF files in `Documents/Models` or download from the in-app library. The iPhone 18 Pro Max process memory limit is about 6.9–7.0 GB; Qwen3.5-9B IQ4_XS is the recommended large model for 12 GB devices.
 - **Cloud keys**: entered in the model page and stored in Keychain; never committed or bundled.
+- **OpenCode Go**: pick the OpenCode Go provider, paste an `oc_sk_…` Console API key from a workspace with an active [Go subscription](https://opencode.ai/docs/console/go/) (the app posts to `https://opencode.ai/inference/go/openai/v1` and attaches the required `x-opencode-session` header automatically).
 - **SSH/SFTP**: Developer edition starts `sshd` on port 2222 (or the next free port); users `mobile`, `root`, `peakllm`; default password `alpine` (change it for your own environment; run only on trusted LANs). SFTP root is the app's `Documents` directory.
 - **Workspace escape tiers**: these rely on public iOS sandbox-escape research and are intended only for your own device. Use at your own risk.
 - **Launch helpers**: the source retains launch arguments used for automation/testing (e.g. `--selftest`, `--tool-test`, `--workspace-probe`, `--ashell-test`, `--pkg-test`, `--cloud-test`, `--lang en`); they are optional and safe to ignore for normal use.
@@ -227,7 +228,7 @@ This public snapshot has been sanitized:
 ## 核心特性
 
 - **本地推理**：60+ 个已验证可部署的 ModelScope GGUF 模型，按模型家族分类（Qwen、GLM、Gemma、Llama、DeepSeek、Mistral、Phi、MiniCPM、SmolLM、LFM、OLMo、Falcon、TinyLlama 等 13 个家族），支持按能力筛选与家族分组；流式输出、思考块折叠、视觉 `mmproj` 输入、文件问答；GGUF 断点续传、暂停/继续/取消与大小校验；按模型家族自动应用 GGUF 内置 chat template（带家族回退模板）。
-- **云端模型**：支持 DeepSeek、OpenAI、Claude、Gemini、Qwen/DashScope、OpenRouter、Groq、Mistral、xAI、Together、Fireworks、Cerebras、DeepInfra、Moonshot/Kimi、Z.AI 以及自定义 OpenAI 兼容/Anthropic/Gemini 端点；API Key 仅保存在系统 Keychain 中。云端请求不设固定输出上限。
+- **云端模型**：支持 DeepSeek、OpenAI、Claude、Gemini、Qwen/DashScope、OpenRouter、OpenCode Go、Groq、Mistral、xAI、Together、Fireworks、Cerebras、DeepInfra、Moonshot/Kimi、Z.AI 以及自定义 OpenAI 兼容/Anthropic/Gemini 端点；API Key 仅保存在系统 Keychain 中。云端请求不设固定输出上限。
 - **本地采样设置**：温度、Top-P/K、Min-P、重复惩罚；本地最大输出滑块上限为 **10,000,000 tokens**（实际生成长度仍受模型上下文窗口约束）；Agent 工具调用与普通对话共用该输出上限（默认 4096，旧版 1024 默认值自动迁移）。
 - **不打断输出的排队插话**：本地/云端回复或 Agent 运行期间再次发送消息不会停止当前输出，而是进入待发送队列，当前轮结束后自动作为新用户消息发送；输入框上方显示排队插话卡片并支持取消。
 - **Agent 工作区**：权限感知的文件工具、终端、联网搜索/抓取、子智能体、Skills、长期上下文注入、持久化 TODO、工具调用步骤展示；工具循环不设硬轮数上限，可随时停止。
@@ -322,6 +323,7 @@ export BUNDLE_ID="com.yourcompany.peakllm"
 
 - **本地模型**：放入 `Documents/Models` 或通过模型库下载；内置 60+ 个 GGUF 模型（含 GLM-4-9B-0414、GLM-Z1-9B、GLM-4.6V Flash、Gemma 4 E2B/E4B/12B、Qwen3.5 2B/4B/9B、MiniCPM4.1-8B、MiniCPM-V 4.7 1B、LFM2.5、SmolLM、OLMo 2、Falcon3 等），按模型家族分类展示。iPhone 18 Pro Max 进程内存上限约 6.9–7.0GB，12GB 设备推荐最大使用 Qwen3.5-9B / GLM-4-9B IQ4_XS。
 - **云端 API**：在模型页填写服务商 API Key（保存在 Keychain），不会写入源码或随安装包分发。
+- **OpenCode Go 订阅**：服务商选择 OpenCode Go，填入已开通 [Go 订阅](https://opencode.ai/docs/console/go/) 工作区的 `oc_sk_…` Console API Key；请求发往 `https://opencode.ai/inference/go/openai/v1`，`x-opencode-session` 请求头由 App 自动附带。
 - **外观与语言**：设置中可切换自动/白底/黑底；语言跟随系统或 App 语言设置。可使用 `--lang en` 启动参数在中文系统上强制英文界面（调试/测试用）。
 - **启动参数**：保留若干自动化/自测入口（`--selftest`、`--tool-test`、`--workspace-probe`、`--ashell-test`、`--pkg-test`、`--cloud-test`、`--pip-pair-test` 等），普通使用无需关心。
 - **沙盒逃逸档位**：基于公开 PoC，仅可在你自己的设备上使用；可读取/修改其他 App 数据并真实落盘，请谨慎操作。

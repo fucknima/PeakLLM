@@ -88,6 +88,7 @@ enum CloudModelCatalog {
         case .deepinfra: return "deepinfra"
         case .moonshot: return "moonshotai"
         case .zai: return "zai"
+        case .opencodeGo: return "opencode-go"
         case .custom: return nil
         }
     }

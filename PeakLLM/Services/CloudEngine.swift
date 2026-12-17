@@ -19,6 +19,7 @@ enum CloudProvider: String, Codable, CaseIterable, Identifiable, Hashable {
     case deepinfra
     case moonshot
     case zai
+    case opencodeGo
     case custom
 
     var id: String { rawValue }
@@ -40,6 +41,7 @@ enum CloudProvider: String, Codable, CaseIterable, Identifiable, Hashable {
         case .deepinfra: return "DeepInfra"
         case .moonshot: return "Moonshot / Kimi"
         case .zai: return "Z.AI / GLM"
+        case .opencodeGo: return "OpenCode Go"
         case .custom: return L10n.t("自定义")
         }
     }
@@ -61,6 +63,7 @@ enum CloudProvider: String, Codable, CaseIterable, Identifiable, Hashable {
         case .deepinfra: return "server.rack"
         case .moonshot: return "moon.stars"
         case .zai: return "z.circle"
+        case .opencodeGo: return "chevron.left.forwardslash.chevron.right"
         case .custom: return "slider.horizontal.3"
         }
     }
@@ -86,6 +89,7 @@ enum CloudProvider: String, Codable, CaseIterable, Identifiable, Hashable {
         case .deepinfra: return "https://api.deepinfra.com/v1/openai"
         case .moonshot: return "https://api.moonshot.ai/v1"
         case .zai: return "https://api.z.ai/api/paas/v4"
+        case .opencodeGo: return "https://opencode.ai/inference/go/openai/v1"
         case .custom: return ""
         }
     }
@@ -97,6 +101,7 @@ enum CloudProvider: String, Codable, CaseIterable, Identifiable, Hashable {
         case .anthropic: return "claude-sonnet-5-5"
         case .gemini: return "gemini-4-hydrogen"
         case .qwen: return "qwen4-max"
+        case .opencodeGo: return "deepseek-v4.1-flash"
         case .custom: return ""
         default:
             let catalog = CloudModelCatalog.models(for: self)
@@ -113,6 +118,9 @@ enum CloudProvider: String, Codable, CaseIterable, Identifiable, Hashable {
         case .anthropic: return ["claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
         case .gemini: return ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen", "gemini-3.8-flash"]
         case .qwen: return ["qwen4-max", "qwen3.8-max", "qwen3.8-flash", "qwen3-vl-plus"]
+        case .opencodeGo: return ["deepseek-v4.1-flash", "deepseek-v4-pro", "glm-5.3", "glm-5.4",
+                                  "kimi-k3", "kimi-k3.1-pro", "minimax-m4", "qwen3.8-max",
+                                  "qwen3.8-flash", "grok-4.7", "gpt-6-luna", "claude-haiku-5-5"]
         case .custom: return []
         default: return []
         }
@@ -135,6 +143,7 @@ enum CloudProvider: String, Codable, CaseIterable, Identifiable, Hashable {
         case .deepinfra: return "…（DeepInfra）"
         case .moonshot: return "sk-…（Moonshot / Kimi）"
         case .zai: return "…（Z.AI / GLM）"
+        case .opencodeGo: return "oc_sk_…（OpenCode Console）"
         case .custom: return "Bearer Token / x-api-key"
         }
     }
@@ -144,6 +153,7 @@ enum CloudProvider: String, Codable, CaseIterable, Identifiable, Hashable {
         case .openai: return .openAIResponses
         case .anthropic: return .anthropic
         case .gemini: return .gemini
+        case .opencodeGo: return .openAI
         case .custom: return .auto
         default: return .openAI
         }
@@ -637,6 +647,18 @@ enum CloudError: LocalizedError {
 final class CloudEngine: @unchecked Sendable {
     private var task: Task<CloudRunResult, Error>?
 
+    /// OpenCode Go 网关要求请求头 `x-opencode-session`（缺失返回 400 MissingSessionID），
+    /// 用于路由与 prompt cache 复用；同一安装内保持稳定，其他服务商不发送。
+    private static let opencodeSessionID: String = {
+        let key = "peakllm.opencodeGo.session"
+        if let existing = UserDefaults.standard.string(forKey: key), !existing.isEmpty {
+            return existing
+        }
+        let generated = "ses_peakllm_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
+        UserDefaults.standard.set(generated, forKey: key)
+        return generated
+    }()
+
     func cancel() {
         task?.cancel()
         task = nil
@@ -741,6 +763,9 @@ final class CloudEngine: @unchecked Sendable {
             guard let url = Self.geminiModelsURL(base: base) else { throw CloudError.invalidURL }
             request = URLRequest(url: url)
             request.setValue(settings.effectiveAPIKey, forHTTPHeaderField: "x-goog-api-key")
+        }
+        if settings.provider == .opencodeGo {
+            request.setValue(Self.opencodeSessionID, forHTTPHeaderField: "x-opencode-session")
         }
         request.httpMethod = "GET"
         request.timeoutInterval = 30
@@ -1150,6 +1175,9 @@ final class CloudEngine: @unchecked Sendable {
         request.timeoutInterval = stream ? 180 : 90
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.setValue("PeakLLM/1.0 (iPhone; iOS 27)", forHTTPHeaderField: "User-Agent")
+        if settings.provider == .opencodeGo {
+            request.setValue(Self.opencodeSessionID, forHTTPHeaderField: "x-opencode-session")
+        }
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         return request
     }
