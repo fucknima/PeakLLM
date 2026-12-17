@@ -1,0 +1,60 @@
+name: Build unsigned IPA
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ci-build-opencode-go]
+
+permissions:
+  contents: read
+
+jobs:
+  build-public-ipa:
+    runs-on: xcode-27
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        run: xcodegen generate
+
+      - name: Build PeakLLM (Release, unsigned)
+        run: |
+          set -euo pipefail
+          xcodebuild -list -json -project PeakLLM.xcodeproj > list.json || true
+          cat list.json
+          if python3 -c "import json,sys; d=json.load(open('list.json'))['project']; sys.exit(0 if 'PeakLLM' in d.get('schemes',[]) else 1)"; then
+            xcodebuild -project PeakLLM.xcodeproj -scheme PeakLLM \
+              -configuration Release -sdk iphoneos \
+              -destination 'generic/platform=iOS' \
+              -derivedDataPath build \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+              build
+          else
+            echo "No shared scheme; building target directly"
+            xcodebuild -project PeakLLM.xcodeproj -target PeakLLM \
+              -configuration Release -sdk iphoneos ARCHS=arm64 \
+              SYMROOT="$PWD/build" \
+              CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO \
+              build
+          fi
+
+      - name: Package unsigned IPA
+        run: |
+          set -euo pipefail
+          APP=$(find build -type d -name PeakLLM.app | head -n 1)
+          echo "APP=$APP"
+          test -n "$APP"
+          rm -rf Payload dist && mkdir -p Payload dist
+          cp -R "$APP" Payload/
+          zip -qry dist/PeakLLM-public-opencodego.ipa Payload
+          ls -lh dist/PeakLLM-public-opencodego.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PeakLLM-public-opencodego-ipa
+          path: dist/PeakLLM-public-opencodego.ipa
+          if-no-files-found: error
